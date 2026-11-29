@@ -11,9 +11,12 @@
   <a href="https://github.com/constructive-io/dev-utils/blob/main/LICENSE">
     <img height="20" src="https://img.shields.io/badge/license-MIT-blue.svg"/>
   </a>
+  <a href="https://www.npmjs.com/package/jsonldjs">
+    <img height="20" src="https://img.shields.io/npm/v/jsonldjs.svg"/>
+  </a>
 </p>
 
-A powerful, generic JSON-LD builder with comprehensive entity and property filtering capabilities. Provides both immutable configuration building and mutable graph processing with a fluent interface.
+A powerful, generic JSON-LD builder with comprehensive entity and property filtering capabilities. Provides immutable configuration building and lazy graph processing with a fluent interface.
 
 ## Installation
 
@@ -132,10 +135,12 @@ const config = createJsonLdConfig()
 
 #### `createJsonLdBuilder()`
 
-Creates a new builder that extends the configuration builder with graph processing capabilities.
+Creates a new immutable builder that extends the configuration builder with lazy graph processing capabilities. Each chained method returns a new builder instance; processing runs when `getCurrentGraph()` or `build()` is called.
 
 ```typescript
-const builder = createJsonLdBuilder().baseGraph(graph).mergeConfig(config);
+const builder = createJsonLdBuilder()
+  .baseGraph(graph)
+  .mergeConfig(config.getConfig());
 ```
 
 ### Configuration Methods
@@ -148,8 +153,8 @@ All methods are inherited by the builder from the configuration builder:
 - `.excludeIds(ids: string[])` - Exclude entities with these IDs (merges with existing)
 - `.includeTypes(types: string[])` - Include these entity types (merges with existing)
 - `.excludeTypes(types: string[])` - Exclude these entity types (merges with existing)
-- `.customFilter(fn: JsonLdFilter)` - Apply custom filter function
-- `.maxEntities(max: number)` - Limit maximum number of entities
+- `.customFilter(fn: JsonLdFilter)` - Apply custom filter function (replaces previous)
+- `.maxEntities(max: number)` - Limit maximum number of entities (replaces previous; must be `>= 1`)
 - `.requiredProperties(props: string[])` - Include entities with these properties (merges with existing)
 - `.excludeEntitiesWithProperties(props: string[])` - Exclude entities with these properties (merges with existing)
 
@@ -179,7 +184,7 @@ const otherConfig = createJsonLdConfig()
 const merged = baseConfig.mergeConfig(otherConfig);
 // Result: includeTypes: ['Person', 'Organization'], excludeIds: ['test']
 
-// Main builder usage (processes graph immediately)
+// Main builder usage (graph is processed lazily on build() or getCurrentGraph())
 const result = createJsonLdBuilder()
   .baseGraph(graph)
   .includeTypes(['Person'])
@@ -198,6 +203,8 @@ const merged = baseConfig.mergeFilters(otherFilters);
 - `.filterPropertiesByIds(entityIds, rule)` - Filter properties for specific entity IDs
 - `.filterPropertiesByTypes(entityTypes, rule)` - Filter properties for specific entity types
 
+`@id` is always preserved. When multiple rules match an entity, `exclude` lists accumulate and take precedence over `include`, while the last matching `include` rule wins.
+
 ```typescript
 // Filter properties by entity ID
 .filterPropertiesByIds(['org:hyperweb'], {
@@ -213,9 +220,28 @@ const merged = baseConfig.mergeFilters(otherFilters);
 #### Graph Operations
 
 - `.baseGraph(graph: JsonLdGraph)` - Set the base graph to process
-- `.subgraph(rootIds: string[])` - Extract subgraph starting from these root IDs
-- `.addEntities(entities: JsonLdEntity[])` - Add additional entities
+- `.subgraph(rootIds: string[])` - Extract subgraph starting from these root IDs (merges with existing)
+- `.populateEntities(entityIds: string[], populateConfig: PopulateConfig)` - Populate properties on matching entities with entity arrays (merges by entity ID)
+- `.addEntities(entities: JsonLdEntity[])` - Add additional entities (appended after filtering)
 - `.pipe(fn: PipeFunction)` - Add custom transformation function
+- `.getConfig()` - Return a shallow copy of the current `JsonLdConfig`
+
+```typescript
+// Populate properties on specific entities
+const result = createJsonLdBuilder()
+  .baseGraph(graph)
+  .populateEntities(['org:hyperweb'], {
+    'org:hyperweb': [
+      {
+        property: 'employees',
+        entities: [
+          { '@id': 'person:alice', '@type': 'Person', name: 'Alice' },
+        ],
+      },
+    ],
+  })
+  .build();
+```
 
 #### Builder-Only Methods
 
@@ -235,23 +261,23 @@ interface BuildOptions {
 
 ## Advanced Usage
 
-### Complex Filtering Logic
+### Layered Filtering
 
-The builder implements three distinct filtering paths based on configuration:
+The builder applies filtering in two sequential layers (see [Options Processing Order](#options-processing-order) for full details):
 
-1. **Subgraph Mode**: When `subgraph()` is used, property filtering is applied during traversal
-2. **IncludeIds Mode**: When `includeIds()` is used, entities are filtered first, then additional filters applied
-3. **Global Mode**: Property filtering is applied first, then entity filtering
+1. **Subgraph Layer**: When `subgraph()` is set, connected entities are extracted from those roots with property filters applied during traversal (so excluded properties are not traversed).
+2. **Filter Layer**: If property filters were not already applied in Layer 1, they run first; then entity-level filters (`includeTypes`, `excludeTypes`, `includeIds`, `excludeIds`, `requiredProperties`, `excludeEntitiesWithProperties`, `customFilter`, `maxEntities`) run in order.
 
 ```typescript
-// Subgraph mode - follows references with property filtering
+// Subgraph extraction + entity filtering combined
 const result = createJsonLdBuilder()
   .baseGraph(graph)
   .subgraph(['org:hyperweb'])
   .filterPropertiesByIds(['org:hyperweb'], { exclude: ['subjectOf'] })
+  .excludeTypes(['ImageObject'])
   .build();
 
-// IncludeIds mode - simple entity filtering
+// Direct entity filtering (no subgraph extraction)
 const result = createJsonLdBuilder()
   .baseGraph(graph)
   .includeIds(['org:hyperweb', 'person:john'])
@@ -381,6 +407,58 @@ const result = createJsonLdBuilder()
 4. **Additive Additional Entities**: Entities added via `.addEntities()` are appended after all filtering
 
 5. **Sequential Pipe Execution**: Custom pipes are executed in the order they were added
+
+## Graph Utility Functions
+
+In addition to the fluent builder, `jsonldjs` exports standalone functions for querying, traversing, filtering, and validating `JsonLdGraph` arrays (`JsonLdEntity[]`, where each entity has `'@id': string` and optional `'@type': string | string[]`).
+
+Reference traversal detects both object references (`{ '@id': 'org:hyperweb' }`) and compact URI strings (`'org:hyperweb'`), while ignoring `http://` and `https://` URLs.
+
+### Lookup
+
+- `findEntity(graph, id)` - Find a single entity by `@id` (`JsonLdEntity | undefined`)
+- `findEntities(graph, ids)` - Find multiple entities matching an array of `@id` values
+- `findEntitiesByType(graph, type)` - Find entities whose `@type` (string or array) includes `type`
+- `findReferencingEntities(graph, targetId, propertyFilters?)` - Find entities that reference `targetId`
+
+### Subgraph & Reference Traversal
+
+- `extractReferences(entity)` - Return a `Set<string>` of all `@id` references found in an entity's properties
+- `extractSubgraph(graph, id, propertyFilters?)` - Recursively extract an entity and all referenced entities (handles cycles)
+- `extractSubgraphs(graph, ids, propertyFilters?)` - Extract and deduplicate subgraphs for multiple root IDs
+- `extractSubgraphWithDepth(graph, id, maxDepth, propertyFilters?)` - Extract a subgraph up to `maxDepth` hops (`maxDepth < 1` returns `[]`)
+- `inlineReferences(entities, rootId?)` - Recursively replace `{ '@id': '...' }` references with full entities (breaks cycles by keeping `{ '@id': id }`); returns a single entity when `rootId` is given, or the full graph array otherwise
+
+### Filtering
+
+- `filterJsonLdGraph(graph, options)` - Apply `JsonLdFilterOptions` to a graph directly
+- `filterEntityProperties(entity, config)` - Apply `PropertyFilterConfig` rules to a single entity
+- `filterGraphProperties(graph, config)` - Apply `PropertyFilterConfig` rules to every entity in a graph
+
+### Validation & Analysis
+
+- `findMissingReferences(graph)` - Return sorted `@id` references that have no matching entity in the graph
+- `findNestedEntities(graph)` - Find inline nested entity objects (objects with properties beyond `@id`) as normalization candidates
+- `findOrphans(graph)` - Return sorted `@id` values of entities never referenced by any entity in the graph
+
+```typescript
+import {
+  extractSubgraph,
+  findMissingReferences,
+  findOrphans,
+  inlineReferences,
+} from 'jsonldjs';
+
+const missing = findMissingReferences(graph);
+const orphans = findOrphans(graph);
+
+const subgraph = extractSubgraph(graph, 'event:cosmoverse-2024');
+const expanded = inlineReferences(subgraph, 'event:cosmoverse-2024');
+```
+
+### Exported Types
+
+`JsonLdEntity`, `JsonLdGraph`, `BuildOptions`, `JsonLdConfig`, `JsonLdFilterOptions`, `PopulateConfig`, plus classes `JsonLdBuilder` and `JsonLdConfigBuilder`.
 
 ## Performance Considerations
 

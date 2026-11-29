@@ -9,6 +9,7 @@ This file provides guidance to AI agents working with the `constructive-io/dev-u
 | **dev-utils** | Developer utilities — inquirerer (CLI prompts), yanse (terminal colors), appStash (state persistence), inflekt (string inflection), and 25+ other packages |
 | **[static-site-deploy](.agents/skills/static-site-deploy/SKILL.md)** | Local static exports, deployment previews, and GitHub Actions OIDC provisioning |
 | **[gen-llm-md](.agents/skills/gen-llm-md/SKILL.md)** | Generate an LLM index and Markdown twins from a static export |
+| **[jsonldjs](.agents/skills/jsonldjs/SKILL.md)** | Build, filter, extract subgraphs, inline references, and validate JSON-LD graphs with `jsonldjs` |
 
 ## Skill Structure
 
@@ -30,4 +31,7 @@ This file provides guidance to AI agents working with the `constructive-io/dev-u
   gen-llm-md/
     SKILL.md
   gen-llm-md.zip
+  jsonldjs/
+    SKILL.md
+  jsonldjs.zip
 ```
