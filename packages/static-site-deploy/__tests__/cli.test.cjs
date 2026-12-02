@@ -223,6 +223,7 @@ const discoveryArgs = ['setup', '--site', 'example-org/site.example', '--provisi
 
 function fakeDiscovery({
   origins = ['fixture-bucket.s3.amazonaws.com'],
+  targetOriginId = 'origin-0',
   aliases = [['www.site.example', 'SITE.EXAMPLE']],
   location = null,
   fail = [],
@@ -231,7 +232,13 @@ function fakeDiscovery({
   const items = aliases.map((names, index) => ({
     Id: `FIXTURE${index}`,
     Aliases: { Items: names },
-    Origins: { Items: origins.map(DomainName => ({ DomainName })) },
+    DefaultCacheBehavior: { TargetOriginId: targetOriginId },
+    Origins: {
+      Items: origins.map((origin, index) => ({
+        Id: `origin-${index}`,
+        ...(typeof origin === 'string' ? { DomainName: origin } : origin),
+      })),
+    },
   }));
   const responses = {
     'cloudfront list-distributions': { DistributionList: { Items: items } },
@@ -257,7 +264,9 @@ test.each([
   ['fixture-bucket.s3-website-us-east-1.amazonaws.com', '', 'us-east-1'],
   ['fixture-bucket.s3-website.eu-west-1.amazonaws.com', 'EU', 'eu-west-1'],
 ])('discovers targets with a profile and origin %s', (origin, location, region) => {
-  const { cliRun, calls } = fakeDiscovery({ origins: ['custom.example', origin], location });
+  const { cliRun, calls } = fakeDiscovery({
+    origins: ['other-bucket.s3.amazonaws.com', origin], targetOriginId: 'origin-1', location,
+  });
   const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
   assert.equal(result.status, 0, result.stderr);
   for (const [key, value] of Object.entries({
@@ -300,7 +309,7 @@ test('uses the explicit distribution to discover a bucket and preserves an expli
 test.each([
   [{ aliases: [] }, 'AWS_CLOUDFRONT_DISTRIBUTION_ID'],
   [{ aliases: [['site.example'], ['site.example']] }, 'AWS_CLOUDFRONT_DISTRIBUTION_ID'],
-  [{ origins: ['first-bucket.s3.amazonaws.com', 'other-bucket.s3.amazonaws.com'] }, 'AWS_S3_BUCKET'],
+  [{ origins: ['first-bucket.s3.amazonaws.com', 'other-bucket.s3.amazonaws.com'], targetOriginId: 'origin-group' }, 'AWS_S3_BUCKET'],
   [{ fail: ['s3api get-bucket-location'] }, 'AWS_REGION'],
   [{ fail: ['sts get-caller-identity'] }, 'AWS_ACCOUNT_ID'],
 ])('leaves unresolved values unset for unattended setup (%j)', (options, missing) => {
@@ -309,6 +318,19 @@ test.each([
   assert.notEqual(result.status, 0);
   assert.ok(result.stderr.includes(missing));
   assert.ok(!result.stdout.includes(`Discovered ${missing}:`));
+});
+
+test.each([
+  [['custom.example', 'secondary-bucket.s3.amazonaws.com'], /default origin is not an S3 bucket endpoint/],
+  [[{ DomainName: 'fixture-bucket.s3.amazonaws.com', OriginPath: '/prefix' }], /default origin serves an OriginPath prefix/],
+])('does not infer a bucket when the default origin is unsuitable (%j)', (origins, reason) => {
+  const { cliRun, calls } = fakeDiscovery({ origins });
+  const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, reason);
+  assert.match(result.stdout, /Discovered AWS_CLOUDFRONT_DISTRIBUTION_ID: FIXTURE0/);
+  assert.doesNotMatch(result.stdout, /Discovered AWS_S3_BUCKET:/);
+  assert.deepEqual(calls().map(call => call.slice(2, 4)), [['cloudfront', 'list-distributions']]);
 });
 
 test('prompts for undiscovered values after an AWS failure, not for discovered values', () => {

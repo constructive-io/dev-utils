@@ -5,7 +5,8 @@ import { awsEnvironment, ConfigValues, isCI, validValue } from './config';
 type Distribution = {
   Id?: string;
   Aliases?: { Items?: string[] };
-  Origins?: { Items?: { DomainName: string }[] };
+  DefaultCacheBehavior?: { TargetOriginId?: string };
+  Origins?: { Items?: { Id: string; DomainName: string; OriginPath?: string }[] };
 };
 
 function awsJson<T>(config: ConfigValues, ...args: string[]): T | undefined {
@@ -19,6 +20,21 @@ function awsJson<T>(config: ConfigValues, ...args: string[]): T | undefined {
     return JSON.parse(result.stdout);
   } catch {
     return;
+  }
+}
+
+function discoverBucket(distribution: Distribution): string | undefined {
+  const targetId = distribution.DefaultCacheBehavior?.TargetOriginId;
+  const origin = targetId && distribution.Origins?.Items?.find(item => item.Id === targetId);
+  const s3Origin = /^(.+)\.s3(?:\.[a-z]{2}(?:-[a-z0-9]+)+-\d+|-website[.-][a-z]{2}(?:-[a-z0-9]+)+-\d+)?\.amazonaws\.com$/;
+  if (!origin) {
+    console.warn('Could not discover AWS_S3_BUCKET: CloudFront default cache behavior does not target a single origin.');
+  } else if (origin.OriginPath) {
+    console.warn('Could not discover AWS_S3_BUCKET: CloudFront default origin serves an OriginPath prefix.');
+  } else {
+    const bucket = origin.DomainName.match(s3Origin)?.[1];
+    if (validValue('AWS_S3_BUCKET', bucket)) return bucket;
+    console.warn('Could not discover AWS_S3_BUCKET: CloudFront default origin is not an S3 bucket endpoint.');
   }
 }
 
@@ -46,12 +62,7 @@ export function discoverTargets(site: string, values: ConfigValues): ConfigValue
     if (matches?.length === 1) {
       const [distribution] = matches;
       fill('AWS_CLOUDFRONT_DISTRIBUTION_ID', distribution.Id);
-      const s3Origin = /^(.+)\.s3(?:\.[a-z]{2}(?:-[a-z0-9]+)+-\d+|-website[.-][a-z]{2}(?:-[a-z0-9]+)+-\d+)?\.amazonaws\.com$/;
-      const buckets = new Set(distribution.Origins?.Items?.flatMap(origin => {
-        const bucket = origin.DomainName.match(s3Origin)?.[1];
-        return bucket && validValue('AWS_S3_BUCKET', bucket) ? [bucket] : [];
-      }));
-      if (buckets.size === 1) fill('AWS_S3_BUCKET', [...buckets][0]);
+      if (!config.AWS_S3_BUCKET?.trim()) fill('AWS_S3_BUCKET', discoverBucket(distribution));
     }
   }
 
