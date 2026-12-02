@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [0.4.0](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.3.7...@constructive-io/static-site-deploy@0.4.0) (2026-12-02)
+
+### Features
+
+- **static-site-deploy:** discover deploy targets from the AWS profile during setup ([#168](https://github.com/constructive-io/dev-utils/issues/168)) ([54daadd](https://github.com/constructive-io/dev-utils/commit/54daaddda0bac065a823476adddf7e09b3b8b0dd))
+
 ## [0.3.7](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.3.6...@constructive-io/static-site-deploy@0.3.7) (2026-11-27)
 
 **Note:** Version bump only for package @constructive-io/static-site-deploy
