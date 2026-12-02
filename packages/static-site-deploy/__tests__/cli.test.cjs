@@ -82,6 +82,7 @@ function fakeDeploy() {
   const log = "const args = process.argv.slice(2); require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify([";
   mock('aws', log + `'aws', ...args]) + '\\n');
 const [service, command] = args;
+if (process.env.FAIL_ALIAS && args.at(-1) === process.env.FAIL_ALIAS) process.exit(7);
 if (command === 'create-invalidation') console.log('{"Invalidation":{"Id":"EXAMPLE"}}');
 if (command === 'wait' && process.env.WAIT_FAILURE) process.exit(9);
 if (command === 'list-objects-v2') {
@@ -136,6 +137,69 @@ test('prefers the directory index when both forms produce the same extensionless
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(calls().filter(args => args[4] === 's3://example-site-bucket/404').map(args => args[3]), [
     's3://example-site-bucket/404/index.html',
+  ]);
+});
+
+test('copies aliases with bounded concurrency and waits for every copy before invalidating', () => {
+  const { cwd, cliRun, calls } = fakeDeploy();
+  for (let index = 0; index < 20; index++) writeFileSync(join(cwd, 'out', `page-${index}.html`), '');
+  const preload = join(cwd, 'track-spawn.cjs');
+  writeFileSync(preload, `
+const childProcess = require('node:child_process');
+const { appendFileSync } = require('node:fs');
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) => {
+  const child = spawn(command, args, options);
+  if (command === 'aws') {
+    const record = event => appendFileSync(process.env.CALLS, JSON.stringify([event, args.at(-1)]) + '\\n');
+    record('copy-start');
+    child.once('close', () => record('copy-close'));
+  }
+  return child;
+};
+`);
+  const result = cliRun(['deploy', '--site', site, '--trailing-slash-aliases'], {
+    ...targets, NODE_OPTIONS: `--require="${preload}"`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const events = calls();
+  assert.ok(events.slice(0, 2).every(args => args.includes('--recursive')));
+  const invalidation = events.findIndex(args => args[2] === 'create-invalidation');
+  const active = new Set();
+  let peak = 0;
+  let completed = 0;
+  for (const [event, destination] of events.slice(2, invalidation)) {
+    if (event === 'copy-start') {
+      active.add(destination);
+      peak = Math.max(peak, active.size);
+    } else if (event === 'copy-close') {
+      assert.ok(active.delete(destination));
+      completed++;
+    }
+  }
+  assert.ok(peak > 1 && peak <= 16, `peak concurrent copies: ${peak}`);
+  assert.equal(completed, 22);
+  assert.equal(active.size, 0);
+});
+
+test('does not invalidate, health-check, or prune after an alias copy fails', () => {
+  const { cliRun, calls } = fakeDeploy();
+  const result = cliRun(['deploy', '--site', site, '--trailing-slash-aliases'], {
+    ...targets, FAIL_ALIAS: '--key=new-page/',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /AWS s3api copy-object failed for alias "new-page\/" \(7\)/);
+  assert.ok(calls().some(args => args.at(-1) === 's3://example-site-bucket/new-page'));
+  assert.ok(!calls().some(args => args[0] === 'curl' || args[1] === 'cloudfront' || args[2] === 'list-objects-v2'));
+});
+
+test('continues to invalidate when there are no aliases', () => {
+  const { cwd, cliRun, calls } = fakeDeploy();
+  rmSync(join(cwd, 'out', 'new-page'), { recursive: true });
+  const result = cliRun(['deploy', '--site', site], targets);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls().slice(0, 3).map(args => args.slice(1, 3)), [
+    ['s3', 'cp'], ['s3', 'cp'], ['cloudfront', 'create-invalidation'],
   ]);
 });
 
