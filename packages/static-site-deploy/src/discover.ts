@@ -6,6 +6,7 @@ type Distribution = {
   Id?: string;
   Aliases?: { Items?: string[] };
   DefaultCacheBehavior?: { TargetOriginId?: string };
+  CacheBehaviors?: { Items?: { TargetOriginId?: string }[] };
   Origins?: { Items?: { Id: string; DomainName: string; OriginPath?: string }[] };
 };
 
@@ -29,6 +30,8 @@ function discoverBucket(distribution: Distribution): string | undefined {
   const s3Origin = /^(.+)\.s3(?:\.[a-z]{2}(?:-[a-z0-9]+)+-\d+|-website[.-][a-z]{2}(?:-[a-z0-9]+)+-\d+)?\.amazonaws\.com$/;
   if (!origin) {
     console.warn('Could not discover AWS_S3_BUCKET: CloudFront default cache behavior does not target a single origin.');
+  } else if (distribution.CacheBehaviors?.Items?.some(behavior => behavior.TargetOriginId !== targetId)) {
+    console.warn('Could not discover AWS_S3_BUCKET: a CloudFront ordered cache behavior targets a different origin.');
   } else if (origin.OriginPath) {
     console.warn('Could not discover AWS_S3_BUCKET: CloudFront default origin serves an OriginPath prefix.');
   } else {

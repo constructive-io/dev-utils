@@ -224,6 +224,7 @@ const discoveryArgs = ['setup', '--site', 'example-org/site.example', '--provisi
 function fakeDiscovery({
   origins = ['fixture-bucket.s3.amazonaws.com'],
   targetOriginId = 'origin-0',
+  orderedOriginIds = [],
   aliases = [['www.site.example', 'SITE.EXAMPLE']],
   location = null,
   fail = [],
@@ -233,6 +234,7 @@ function fakeDiscovery({
     Id: `FIXTURE${index}`,
     Aliases: { Items: names },
     DefaultCacheBehavior: { TargetOriginId: targetOriginId },
+    CacheBehaviors: { Items: orderedOriginIds.map(TargetOriginId => ({ PathPattern: '/*', TargetOriginId })) },
     Origins: {
       Items: origins.map((origin, index) => ({
         Id: `origin-${index}`,
@@ -265,7 +267,7 @@ test.each([
   ['fixture-bucket.s3-website.eu-west-1.amazonaws.com', 'EU', 'eu-west-1'],
 ])('discovers targets with a profile and origin %s', (origin, location, region) => {
   const { cliRun, calls } = fakeDiscovery({
-    origins: ['other-bucket.s3.amazonaws.com', origin], targetOriginId: 'origin-1', location,
+    origins: ['other-bucket.s3.amazonaws.com', origin], targetOriginId: 'origin-1', orderedOriginIds: ['origin-1'], location,
   });
   const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
   assert.equal(result.status, 0, result.stderr);
@@ -329,6 +331,18 @@ test.each([
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, reason);
   assert.match(result.stdout, /Discovered AWS_CLOUDFRONT_DISTRIBUTION_ID: FIXTURE0/);
+  assert.doesNotMatch(result.stdout, /Discovered AWS_S3_BUCKET:/);
+  assert.deepEqual(calls().map(call => call.slice(2, 4)), [['cloudfront', 'list-distributions']]);
+});
+
+test('does not infer a bucket when an ordered cache behavior targets a different origin', () => {
+  const { cliRun, calls } = fakeDiscovery({
+    origins: ['fixture-bucket.s3.amazonaws.com', 'other.example'],
+    orderedOriginIds: ['origin-1'],
+  });
+  const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /ordered cache behavior targets a different origin/);
   assert.doesNotMatch(result.stdout, /Discovered AWS_S3_BUCKET:/);
   assert.deepEqual(calls().map(call => call.slice(2, 4)), [['cloudfront', 'list-distributions']]);
 });
