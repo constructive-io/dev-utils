@@ -1,10 +1,11 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 import { awsEnvironment, SiteConfig } from './config';
 
 const markdown = ['*.md', 'llms.txt'];
+const aliasConcurrency = 16;
 const globRegex = (pattern: string) => new RegExp(`^${pattern.split('*').map(
   part => part.replace(/[|\\{}()[\]^$+?.]/g, '\\$&'),
 ).join('.*')}$`);
@@ -28,7 +29,7 @@ type Options = {
 type ObjectKey = { Key: string };
 type ObjectPage = { Contents?: ObjectKey[]; IsTruncated?: boolean; NextContinuationToken?: string };
 
-export function deploy(config: SiteConfig, {
+export async function deploy(config: SiteConfig, {
   directory, preserve = markdown, dryRun, trailingSlashAliases, verifyHomepage,
 }: Options) {
   const root = resolve(directory);
@@ -94,13 +95,32 @@ export function deploy(config: SiteConfig, {
   aws('s3', 'cp', source, s3, '--recursive', ...markdown.flatMap(pattern => ['--exclude', pattern]));
   aws('s3', 'cp', source, s3, '--recursive', '--exclude', '*',
     ...markdown.flatMap(pattern => ['--include', pattern]), '--content-type', 'text/plain; charset=utf-8');
-  for (const [alias, key] of aliases) {
-    if (alias.endsWith('/')) {
-      aws('s3api', 'copy-object', '--bucket', bucket, `--copy-source=${bucket}/${key}`, `--key=${alias}`);
-    } else {
-      aws('s3', 'cp', `${s3}/${key}`, `${s3}/${alias}`);
+  const copyAlias = (alias: string, key: string) => new Promise<void>((resolveCopy, reject) => {
+    const args = alias.endsWith('/')
+      ? ['s3api', 'copy-object', '--bucket', bucket, `--copy-source=${bucket}/${key}`, `--key=${alias}`]
+      : ['s3', 'cp', `${s3}/${key}`, `${s3}/${alias}`];
+    const child = spawn('aws', args, { env: environment, stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('close', (status, signal) => {
+      if (status === 0) resolveCopy();
+      else reject(new Error(`AWS ${args.slice(0, 2).join(' ')} failed for alias ${JSON.stringify(alias)} (${status ?? signal})`));
+    });
+  });
+  const copies = aliases.entries();
+  let failure: { error: unknown } | undefined;
+  const copyWorker = async () => {
+    while (!failure) {
+      const next = copies.next();
+      if (next.done) return;
+      try {
+        await copyAlias(...next.value);
+      } catch (error) {
+        failure ??= { error };
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(aliasConcurrency, aliases.size) }, copyWorker));
+  if (failure) throw failure.error;
   invalidate();
 
   const response = exec('curl', ['--silent', '--show-error', '--max-time', '30', '--write-out', '\n%{http_code} %{content_type}', '--', url]);
