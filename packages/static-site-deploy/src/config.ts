@@ -14,7 +14,7 @@ export const fields = {
 
 type ConfigKey = keyof typeof fields;
 const keys = Object.keys(fields) as ConfigKey[];
-type ConfigValues = Partial<Record<ConfigKey, string>>;
+export type ConfigValues = Partial<Record<ConfigKey, string>>;
 export type SiteConfig = Required<Omit<ConfigValues, 'AWS_PROFILE'>> & Pick<ConfigValues, 'AWS_PROFILE'>;
 type Environment = NodeJS.ProcessEnv;
 
@@ -92,7 +92,7 @@ export function saveSiteConfig(site: string, values: SiteConfig) {
   store.setVar(storeKey, JSON.stringify(config), context);
 }
 
-export function awsEnvironment(config: SiteConfig, environment = process.env) {
+export function awsEnvironment(config: Pick<ConfigValues, 'AWS_REGION' | 'AWS_PROFILE'>, environment = process.env) {
   const result: Environment = { ...environment, AWS_REGION: config.AWS_REGION, AWS_DEFAULT_REGION: config.AWS_REGION };
   delete result.AWS_PROFILE;
   delete result.AWS_DEFAULT_PROFILE;

@@ -9,6 +9,7 @@ import {
   awsEnvironment, fields, isCI, readSiteConfig, requiredFields, saveSiteConfig, SiteConfig, validValue, validateConfig,
 } from './config';
 import { deploy } from './deploy';
+import { discoverAccountId, discoverTargets } from './discover';
 
 const usage = `Usage:
   static-site-deploy deploy --site OWNER/REPO [--dir out] [--preserve PATTERN ...]
@@ -19,8 +20,9 @@ const usage = `Usage:
 
 const interactive = !isCI(process.env) && process.stdin.isTTY && process.stdout.isTTY;
 
-async function promptForConfig(site: string, allowPrompt: boolean) {
-  const values = readSiteConfig(site);
+async function promptForConfig(site: string, allowPrompt: boolean, setup: boolean) {
+  const local = readSiteConfig(site);
+  const values = setup ? discoverTargets(site, local) : local;
   const missing = requiredFields(process.env).filter(key => !values[key]?.trim());
   if (!allowPrompt || !missing.length) return { config: validateConfig(values, process.env), prompted: false };
 
@@ -102,7 +104,7 @@ async function main() {
       throw new Error('Unattended cloud provisioning requires --provision --yes.');
     }
   }
-  const { config, prompted } = await promptForConfig(site, allowPrompt);
+  const { config, prompted } = await promptForConfig(site, allowPrompt, command === 'setup' && !isCI(process.env));
   if (command === 'check') return;
   if (command === 'deploy') {
     if (prompted && !dryRun) saveSiteConfig(site, config);
@@ -128,6 +130,7 @@ async function main() {
   };
   if (!allowPrompt) {
     if (!options.provision && !dryRun) return;
+    provision.AWS_ACCOUNT_ID ??= discoverAccountId(config);
     return runProvisioner(site, config, provision, dryRun);
   }
 
@@ -139,6 +142,7 @@ async function main() {
       }]);
       if (!configure) return;
     }
+    provision.AWS_ACCOUNT_ID ??= discoverAccountId(config);
     const questions = ([
       { name: 'SITE_REVIEWER', message: 'GitHub reviewer login (optional)', required: false },
       { name: 'AWS_ACCOUNT_ID', message: 'AWS account ID', required: true },
