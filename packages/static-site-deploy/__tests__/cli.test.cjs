@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve, delimiter } = require('node:path');
 
@@ -217,6 +217,142 @@ test('fails on S3 per-key delete errors without a second invalidation', () => {
 
 const provisionArgs = ['setup', '--site', site, '--provision', '--yes', '--reviewer', 'example-reviewer',
   '--account-id', '123456789012', '--role-name', 'example-deploy', '--branch', 'release'];
+
+const discoveryArgs = ['setup', '--site', 'example-org/site.example', '--provision', '--yes',
+  '--role-name', 'example-deploy', '--dry-run'];
+
+function fakeDiscovery({
+  origins = ['fixture-bucket.s3.amazonaws.com'],
+  aliases = [['www.site.example', 'SITE.EXAMPLE']],
+  location = null,
+  fail = [],
+} = {}) {
+  const state = fixture();
+  const items = aliases.map((names, index) => ({
+    Id: `FIXTURE${index}`,
+    Aliases: { Items: names },
+    Origins: { Items: origins.map(DomainName => ({ DomainName })) },
+  }));
+  const responses = {
+    'cloudfront list-distributions': { DistributionList: { Items: items } },
+    's3api get-bucket-location': { LocationConstraint: location },
+    'sts get-caller-identity': { Account: '123456789012' },
+  };
+  state.mock('aws', `
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify([
+  process.env.AWS_PROFILE, process.env.AWS_CLI_AUTO_PROMPT, ...args,
+]) + '\\n');
+const command = args.slice(0, 2).join(' ');
+const response = ${JSON.stringify(responses)}[command];
+if (${JSON.stringify(fail)}.includes(command) || !response) process.exit(99);
+console.log(JSON.stringify(response));
+`);
+  return state;
+}
+
+test.each([
+  ['fixture-bucket.s3.amazonaws.com', null, 'us-east-1'],
+  ['fixture-bucket.s3.us-west-2.amazonaws.com', 'us-west-2', 'us-west-2'],
+  ['fixture-bucket.s3-website-us-east-1.amazonaws.com', '', 'us-east-1'],
+  ['fixture-bucket.s3-website.eu-west-1.amazonaws.com', 'EU', 'eu-west-1'],
+])('discovers targets with a profile and origin %s', (origin, location, region) => {
+  const { cliRun, calls } = fakeDiscovery({ origins: ['custom.example', origin], location });
+  const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
+  assert.equal(result.status, 0, result.stderr);
+  for (const [key, value] of Object.entries({
+    SITE_URL: 'https://site.example',
+    AWS_CLOUDFRONT_DISTRIBUTION_ID: 'FIXTURE0',
+    AWS_S3_BUCKET: 'fixture-bucket',
+    AWS_REGION: region,
+    AWS_ACCOUNT_ID: '123456789012',
+  })) {
+    assert.ok(result.stdout.includes(`Discovered ${key}: ${value}\n`));
+  }
+  assert.deepEqual(calls(), [
+    [targets.AWS_PROFILE, 'off', 'cloudfront', 'list-distributions', '--output', 'json'],
+    [targets.AWS_PROFILE, 'off', 's3api', 'get-bucket-location', '--bucket', 'fixture-bucket', '--output', 'json'],
+    [targets.AWS_PROFILE, 'off', 'sts', 'get-caller-identity', '--output', 'json'],
+  ]);
+});
+
+test('honors explicit targets and account ID without calling AWS', () => {
+  const { cliRun, calls } = fakeDiscovery();
+  const result = cliRun([...discoveryArgs, '--account-id', '234567890123'], { ...targets, AWS_ACCOUNT_ID: '123456789012' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /arn:aws:cloudfront::234567890123:distribution\/EXAMPLE123/);
+  assert.doesNotMatch(result.stdout, /Discovered /);
+  assert.equal(existsSync(calls.path), false);
+});
+
+test('uses the explicit distribution to discover a bucket and preserves an explicit region', () => {
+  const { cliRun, calls } = fakeDiscovery({ aliases: [[], ['site.example']] });
+  const result = cliRun(discoveryArgs, {
+    AWS_PROFILE: targets.AWS_PROFILE, AWS_CLOUDFRONT_DISTRIBUTION_ID: 'FIXTURE0',
+    AWS_REGION: 'us-west-2', AWS_ACCOUNT_ID: '123456789012',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Discovered AWS_S3_BUCKET: fixture-bucket/);
+  assert.doesNotMatch(result.stdout, /Discovered AWS_(?:CLOUDFRONT|REGION|ACCOUNT)/);
+  assert.deepEqual(calls().map(call => call.slice(2, 4)), [['cloudfront', 'list-distributions']]);
+});
+
+test.each([
+  [{ aliases: [] }, 'AWS_CLOUDFRONT_DISTRIBUTION_ID'],
+  [{ aliases: [['site.example'], ['site.example']] }, 'AWS_CLOUDFRONT_DISTRIBUTION_ID'],
+  [{ origins: ['first-bucket.s3.amazonaws.com', 'other-bucket.s3.amazonaws.com'] }, 'AWS_S3_BUCKET'],
+  [{ fail: ['s3api get-bucket-location'] }, 'AWS_REGION'],
+  [{ fail: ['sts get-caller-identity'] }, 'AWS_ACCOUNT_ID'],
+])('leaves unresolved values unset for unattended setup (%j)', (options, missing) => {
+  const { cliRun } = fakeDiscovery(options);
+  const result = cliRun(discoveryArgs, { AWS_PROFILE: targets.AWS_PROFILE });
+  assert.notEqual(result.status, 0);
+  assert.ok(result.stderr.includes(missing));
+  assert.ok(!result.stdout.includes(`Discovered ${missing}:`));
+});
+
+test('prompts for undiscovered values after an AWS failure, not for discovered values', () => {
+  const { cliRun, cwd } = fakeDiscovery({ fail: ['cloudfront list-distributions', 'sts get-caller-identity'] });
+  const preload = join(cwd, 'prompt.cjs');
+  writeFileSync(preload, `
+const { createRequire } = require('node:module');
+const { Inquirerer } = createRequire(${JSON.stringify(cli)})('inquirerer');
+const answers = ${JSON.stringify({
+    AWS_S3_BUCKET: targets.AWS_S3_BUCKET,
+    AWS_CLOUDFRONT_DISTRIBUTION_ID: targets.AWS_CLOUDFRONT_DISTRIBUTION_ID,
+    AWS_REGION: targets.AWS_REGION,
+    AWS_ACCOUNT_ID: '123456789012',
+  })};
+process.stdin.isTTY = process.stdout.isTTY = true;
+Inquirerer.prototype.text = async question => {
+  if (!Object.hasOwn(answers, question.name)) throw new Error('Unexpected prompt: ' + question.name);
+  console.log('Prompted: ' + question.name);
+  return answers[question.name];
+};
+`);
+  const result = cliRun([...discoveryArgs.filter(arg => arg !== '--yes'), '--reviewer', 'example-reviewer'], {
+    AWS_PROFILE: targets.AWS_PROFILE, NODE_OPTIONS: `--require="${preload}"`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.match(/Prompted: \w+/g)?.sort(), [
+    'Prompted: AWS_ACCOUNT_ID', 'Prompted: AWS_CLOUDFRONT_DISTRIBUTION_ID', 'Prompted: AWS_REGION', 'Prompted: AWS_S3_BUCKET',
+  ]);
+});
+
+test.each([
+  ['setup', 'site.example', { CI: 'true' }],
+  ['setup', 'not-a-domain', {}],
+  ['check', 'site.example', {}],
+  ['deploy', 'site.example', {}],
+])('does not discover site settings for %s on %s with %j', (command, repo, env) => {
+  const { cliRun, calls } = fakeDiscovery();
+  const result = cliRun([command, '--site', `example-org/${repo}`, ...(command === 'setup' ? ['--dry-run'] : [])], {
+    ...targets, ...env, SITE_URL: undefined,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /SITE_URL/);
+  assert.equal(existsSync(calls.path), false);
+});
 
 test('rejects unattended provisioning without confirmation before saving local settings', () => {
   const { cliRun } = fixture();
