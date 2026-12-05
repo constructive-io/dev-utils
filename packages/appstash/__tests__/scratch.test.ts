@@ -94,6 +94,16 @@ describe('scratch', () => {
       expect(fs.statSync(dirs.tmp).mode & 0o022).toBe(0);
     });
 
+    it('refuses a root that is a link', () => {
+      if (process.platform === 'win32') return;
+      const target = path.join(tempBase, 'target');
+      fs.mkdirSync(target, { mode: 0o777 });
+      fs.mkdirSync(path.dirname(dirs.tmp), { recursive: true });
+      fs.symlinkSync(target, dirs.tmp);
+      expect(() => scratch(dirs, 'job')).toThrow(/is a link/);
+      expect(fs.readdirSync(target)).toEqual([]);
+    });
+
     it('refuses a root that is not a folder', () => {
       fs.mkdirSync(path.dirname(dirs.tmp), { recursive: true });
       fs.writeFileSync(dirs.tmp, 'not a folder');

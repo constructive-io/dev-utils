@@ -346,7 +346,9 @@ sweepNowAndThen(dirs);
 
 A folder is named for the process that made it, so a sweep knows whose it is. `sweep(dirs)`
 removes folders whose process is gone **and** that have not changed for 10 minutes, which guards
-against a reused process id. The exit hook removes only this process's folders, never a parent's
+against a reused process id. "Changed" means the folder's own modification time: adding or removing
+a file directly in it counts, rewriting a file or changing a subfolder does not. A process that takes
+over a folder from one that ends should pass `keep: true` or touch the folder itself. The exit hook removes only this process's folders, never a parent's
 after a fork. The signal hooks are installed only for signals your program does not handle
 itself; if it does, cleanup happens when it exits.
 
@@ -399,7 +401,9 @@ pruneSpaces(dirs, { capBytes: 20 * 2 ** 30 }); // least lately used go first, wh
 
 A space is never trimmed when it is kept by hand, adopted, used in the last day, its
 `space.json` cannot be read, or it holds a file the tool did not record in its `made` manifest
-(or that changed after it was recorded): that file is a person's work. Spaces live under `cache`
+(or that changed after it was recorded): that file is a person's work. Names starting with `.`
+(`.DS_Store`, `.env`, anything in `.git/`) are bookkeeping and never keep a space; call `keepSpace`
+for work that lives only there. Spaces live under `cache`
 because what a tool writes there can be made again; see [SPEC.md](./SPEC.md) for why, and for
 the `space.json` fields.
 

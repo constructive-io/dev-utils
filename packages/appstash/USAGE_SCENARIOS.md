@@ -233,7 +233,9 @@ for (const one of listSpaces(dirs, { sized: true })) {
 - A CLI can print just the path so `cd "$(mytool space NAME)"` works.
 - An agent's name and session id (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_SESSION_ID`, …) are recorded
   in `made_by`, so the list says who made each space.
-- A file a person adds or edits keeps the space; so does `keepSpace`. Copy finished results out.
+- A file a person adds or edits keeps the space; so does `keepSpace`. Names starting with `.`
+  (`.env`, anything in `.git/`) do not count, so use `keepSpace` for work kept only there. Copy
+  finished results out.
 - An existing folder can be registered where it is with `adoptSpace`; it is never removed.
 
 ## Scenario 5: A `tidy` Command

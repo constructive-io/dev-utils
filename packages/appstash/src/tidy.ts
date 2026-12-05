@@ -76,7 +76,7 @@ export function tidy(dirs: TidyDirs, options: TidyOptions = {}): TidyReport {
     const swept = sweep(dirs, { graceMs, keptToo: true, now });
     const removed = new Set(swept.removed);
     for (const folder of folders) folder.going = removed.has(folder.path);
-    scratchGoing = folders.filter((f) => f.going).reduce((sum, f) => sum + f.bytes, 0);
+    scratchGoing = swept.freed;
   }
 
   const managed = prune(dirs, { kinds, dryRun, recentMs, now });

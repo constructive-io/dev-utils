@@ -3,7 +3,7 @@ import * as path from 'path';
 
 import type { AppStashResult } from './index';
 import { SPACES_FOLDER } from './prune';
-import { exists, expandHome, isoNow, parseTime, removeTree, sizeOf, sleepSync, slugify, writeJsonAtomic } from './storage-utils';
+import { alive, exists, expandHome, isoNow, parseTime, removeTree, sizeOf, sleepSync, slugify, writeJsonAtomic } from './storage-utils';
 
 /**
  * Spaces: one folder for each piece of work, `<cache>/spaces/<YYYY-MM-DD>_<name>/`, described by
@@ -25,6 +25,8 @@ export const SPACE_REMAKE_LIMIT = 50;
 const LOCK = '.space.lock';
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
+/** A space being removed is first renamed to `.removing-<folder>-<pid>` in the spaces folder. */
+const REMOVING = /^\.removing-.+-(\d+)$/;
 
 export type SpaceDirs = Pick<AppStashResult, 'cache'>;
 
@@ -172,9 +174,12 @@ function save(home: string, record: Partial<SpaceRecord>): void {
   writeJsonAtomic(path.join(home, SPACE_RECORD), { ...record, version: SPACE_VERSION });
 }
 
-/** Hold a space's record while it is read and written again, so two writers lose nothing. */
-function locked<T>(home: string, fn: () => T): T {
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+/**
+ * Hold a space's record while it is read and written again, so two writers lose nothing. With
+ * `create: false` the space folder must already be there: a space removed meanwhile is not made again.
+ */
+function locked<T>(home: string, fn: () => T, options: { create?: boolean } = {}): T {
+  if (options.create !== false) fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const lock = path.join(home, LOCK);
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
@@ -182,14 +187,23 @@ function locked<T>(home: string, fn: () => T): T {
       fs.mkdirSync(lock);
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throw new Error(`the space at ${home} is not there (it may have just been removed)`);
+      if (code !== 'EEXIST') throw err;
+      let stale = false;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+        stale = Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
+      } catch {
+        // released between the two calls: try again at once
+        continue;
+      }
+      if (stale) {
+        try {
           fs.rmdirSync(lock);
           continue;
+        } catch {
+          // cannot be removed: wait like any other held lock, up to the deadline
         }
-      } catch {
-        continue;
       }
       if (Date.now() > deadline) throw new Error(`${home} is locked by another writer (${lock}); remove it if no writer is running`);
       sleepSync(20);
@@ -243,6 +257,9 @@ function keptWhy(loaded: Loaded): string | null {
     const rel = stack.pop() as string;
     let entries: fs.Dirent[];
     try {
+      // Looked at again just before going in: a folder swapped for a link since it was listed is
+      // never followed out of the space.
+      if (rel !== '' && !fs.lstatSync(path.join(where, rel)).isDirectory()) return `${rel} changed while it was looked at`;
       entries = fs.readdirSync(path.join(where, rel), { withFileTypes: true });
     } catch (err) {
       if (rel === '' && (err as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -296,6 +313,8 @@ function every(dirs: SpaceDirs): Loaded[] {
   const root = spacesRoot(dirs);
   let names: fs.Dirent[];
   try {
+    // A spaces folder that is a link is not followed: what it points at is not this tool's.
+    if (!fs.lstatSync(root).isDirectory()) return [];
     names = fs.readdirSync(root, { withFileTypes: true });
   } catch {
     return [];
@@ -323,9 +342,12 @@ function samePath(a: string, b: string): boolean {
 
 /** A space by name, or by the path of its folder (its own or the adopted one). */
 function findLoaded(dirs: SpaceDirs, ref: string): Loaded | null {
-  if (path.isAbsolute(expandHome(ref))) {
-    const target = expandHome(ref);
-    return every(dirs).find((l) => samePath(l.home, target) || samePath(whereOf(l), target)) ?? null;
+  const expanded = expandHome(ref);
+  const looksLikePath = path.isAbsolute(expanded) || expanded.startsWith('.') || /[/\\]/.test(expanded);
+  if (looksLikePath) {
+    const target = path.resolve(expanded);
+    const byPath = every(dirs).find((l) => samePath(l.home, target) || samePath(whereOf(l), target));
+    if (byPath || path.isAbsolute(expanded)) return byPath ?? null;
   }
   return newestNamed(dirs, spaceSlug(ref));
 }
@@ -407,16 +429,20 @@ export function listSpaces(dirs: SpaceDirs, options: { sized?: boolean } = {}): 
 function update(dirs: SpaceDirs, ref: string, change: (record: Partial<SpaceRecord>, where: string) => void): string {
   const found = findLoaded(dirs, ref);
   if (!found) throw new Error(`there is no space called ${JSON.stringify(ref)}`);
-  return locked(found.home, () => {
-    const current = load(found.home);
-    assertWritable(current);
-    const record = current.missing ? freshRecord(nameOf(current), detectMadeBy()) : current.record;
-    const where = whereOf({ ...current, record });
-    change(record, where);
-    record.last_used = isoNow();
-    save(found.home, record);
-    return where;
-  });
+  return locked(
+    found.home,
+    () => {
+      const current = load(found.home);
+      assertWritable(current);
+      const record = current.missing ? freshRecord(nameOf(current), detectMadeBy()) : current.record;
+      const where = whereOf({ ...current, record });
+      change(record, where);
+      record.last_used = isoNow();
+      save(found.home, record);
+      return where;
+    },
+    { create: false }
+  );
 }
 
 /** Mark a space kept: it is never trimmed. Returns its folder. */
@@ -451,7 +477,8 @@ export function recordMade(
   options: { command?: string; sources?: string[] } = {}
 ): string {
   return update(dirs, ref, (record, where) => {
-    const made = (record.made && typeof record.made === 'object' ? record.made : {}) as Record<string, number>;
+    // No prototype: a file called `__proto__` is a plain key, like any other.
+    const made: Record<string, number> = Object.assign(Object.create(null), record.made && typeof record.made === 'object' ? record.made : {});
     for (const file of files) {
       const full = path.resolve(where, expandHome(file));
       const relative = path.relative(where, full);
@@ -502,16 +529,67 @@ export function adoptSpace(dirs: SpaceDirs, folder: string, name?: string, optio
   }
   const slug = spaceSlug(name ?? path.basename(real));
   const home = path.join(root, `${today()}_${slug}`);
-  if (exists(home)) throw new Error(`a space called ${slug} was made today; adopt ${real} under another name`);
-  locked(home, () => {
+  const taken = () => new Error(`a space called ${slug} was made today; adopt ${real} under another name`);
+  if (exists(home)) throw taken();
+  return locked(home, () => {
+    // Checked again under the lock: another process may have adopted something under this name.
+    const current = load(home);
+    if (!current.missing) {
+      if (typeof current.record.adopted === 'string' && samePath(current.record.adopted, real)) return real;
+      throw taken();
+    }
     const record = freshRecord(slug, options.madeBy ?? detectMadeBy());
     record.note = options.note ?? null;
     record.last_used = record.created;
     record.kept = true;
     record.adopted = real;
     save(home, record);
+    return real;
   });
-  return real;
+}
+
+/**
+ * Remove one space chosen to go, unless it changed since: under its lock, its record is read and the
+ * kept rules checked again, and the folder is renamed out of the way before the lock is let go, so
+ * a writer that keeps or uses it either finishes first (and it stays) or finds it gone. Then the
+ * renamed folder is removed. Returns whether it went.
+ */
+function removeSpace(dirs: SpaceDirs, chosen: SpaceInfo): boolean {
+  const removing = path.join(spacesRoot(dirs), `.removing-${path.basename(chosen.home)}-${process.pid}`);
+  let moved = false;
+  try {
+    locked(
+      chosen.home,
+      () => {
+        const fresh = info(load(chosen.home));
+        if (fresh.adopted || fresh.keptWhy !== null || fresh.lastUsed > chosen.lastUsed) return;
+        fs.renameSync(chosen.home, removing);
+        moved = true;
+      },
+      { create: false }
+    );
+  } catch {
+    // gone already, locked for too long, or cannot be renamed: it stays
+  }
+  if (!moved) return false;
+  removeTree(removing);
+  return true;
+}
+
+/** Remove what an earlier removal left half done: `.removing-…` folders of processes that have ended. */
+function clearRemovals(dirs: SpaceDirs): void {
+  const root = spacesRoot(dirs);
+  let names: string[];
+  try {
+    if (!fs.lstatSync(root).isDirectory()) return;
+    names = fs.readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const match = REMOVING.exec(name);
+    if (match && Number(match[1]) !== process.pid && !alive(Number(match[1]))) removeTree(path.join(root, name));
+  }
 }
 
 /**
@@ -543,20 +621,14 @@ export function pruneSpaces(dirs: SpaceDirs, options: PruneSpacesOptions = {}): 
   if (!dryRun) {
     gone = [];
     goingBytes = 0;
+    clearRemovals(dirs);
     for (const one of going) {
-      const again = load(one.home);
-      const fresh = info(again);
-      if (fresh.adopted || fresh.keptWhy !== null || fresh.lastUsed > one.lastUsed) {
+      if (removeSpace(dirs, one)) {
+        gone.push(one);
+        goingBytes += one.bytes;
+      } else {
         one.going = false;
-        continue;
       }
-      removeTree(one.home);
-      if (exists(one.home)) {
-        one.going = false;
-        continue;
-      }
-      gone.push(one);
-      goingBytes += one.bytes;
     }
   }
   const left = bytes - goingBytes;

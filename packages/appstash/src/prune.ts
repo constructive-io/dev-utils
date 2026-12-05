@@ -79,7 +79,8 @@ export function assertKindName(kind: string): void {
   if (typeof kind !== 'string' || kind === '' || kind.startsWith('.') || /[/\\\0]/.test(kind)) {
     throw new Error(`${JSON.stringify(kind)} is not a cache kind: use a plain folder name that does not start with "."`);
   }
-  if (kind === SPACES_FOLDER) {
+  // Any spelling: on a case-insensitive filesystem `Spaces` is the same folder.
+  if (kind.toLowerCase() === SPACES_FOLDER) {
     throw new Error(`"${SPACES_FOLDER}" holds spaces; prune them with pruneSpaces(), which keeps a person's work`);
   }
 }
@@ -173,7 +174,8 @@ function trimKind(report: CacheKindReport): number {
   let freed = 0;
   const went: CacheEntry[] = [];
   for (const entry of report.going) {
-    // Used since it was measured, or marked kept since: it stays.
+    // Used since it was measured, or it or its kind marked kept since: it stays.
+    if (exists(path.join(report.path, KEPT_MARKER))) break;
     if (lastUsedOf(entry.path) > entry.lastUsed || cacheEntryKept(report.path, entry.name)) continue;
     removeTree(entry.path);
     if (exists(entry.path)) continue;

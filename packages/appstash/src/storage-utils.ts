@@ -96,8 +96,19 @@ export function removeTree(p: string): void {
   }
 }
 
+/**
+ * Whether anything is at `p` (links not followed). Only a confirmed absence is false: a path that
+ * cannot be looked at (no permission on a folder above it) counts as there, so nothing is counted as
+ * removed, or as not kept, on a guess.
+ */
 export function exists(p: string): boolean {
-  return lstat(p) !== null;
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
 }
 
 /** Bytes as a person reads them: `1.2 GB`, `340 MB`, `12 KB`, `512 B`. */

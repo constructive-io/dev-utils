@@ -343,7 +343,9 @@ scratch(dirs, 'debug', { keep: true });     // left to look into; tidy removes i
 ```
 
 Do not make temp folders by hand with `fs.mkdtempSync(os.tmpdir())`: they are never cleaned up
-when the process is killed.
+when the process is killed. A sweep judges a folder by its own modification time only (rewriting a
+file inside does not count), so a process that takes over a folder from one that ends should pass
+`keep: true` or touch the folder.
 
 ### Cache caps: `prune`
 
@@ -366,11 +368,14 @@ an entry folder, or `.<entry>.kept` beside it keeps it. Entries used in the last
 ### Spaces: `space`, `recordMade`, `listSpaces`, `keepSpace`, `adoptSpace`, `touchSpace`
 
 ```typescript
+import * as fs from 'fs';
+import * as path from 'path';
 import { appstash, space, recordMade, listSpaces, keepSpace } from 'appstash';
 
 const dirs = appstash('mycli');
 const folder = space(dirs, 'harbour shorts', { note: 'three shorts' });
 // -> ~/.mycli/cache/spaces/YYYY-MM-DD_harbour-shorts/ (newest of that name reused)
+fs.writeFileSync(path.join(folder, 'clip.mp4'), clipBytes); // the tool writes its output...
 recordMade(dirs, 'harbour-shorts', ['clip.mp4'], { command: 'mycli cut talk.mov' });
 listSpaces(dirs, { sized: true }); // name, path, lastUsed, keptWhy, bytes
 keepSpace(dirs, 'harbour-shorts');
@@ -378,7 +383,8 @@ keepSpace(dirs, 'harbour-shorts');
 
 A space is cache, trimmed whole by `pruneSpaces(dirs, { capBytes })`, unless it is kept by hand,
 adopted, used in the last day, has an unreadable `space.json`, or holds a file not in its `made`
-manifest (or changed since): that is a person's work. A CLI's `space NAME` command should print
+manifest (or changed since): that is a person's work. Dot-named files (`.env`, `.git/`) never
+keep a space; use `keepSpace` for those. A CLI's `space NAME` command should print
 only the path, so `cd "$(mycli space NAME)"` works.
 
 ### Reporting: `tidy`, `formatTidy`

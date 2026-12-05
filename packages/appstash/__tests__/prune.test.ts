@@ -157,6 +157,7 @@ describe('prune', () => {
 
   it('refuses the spaces folder and names that are not plain folder names', () => {
     expect(() => prune(dirs, { kinds: { spaces: { capBytes: 0 } } })).toThrow(/pruneSpaces/);
+    expect(() => prune(dirs, { kinds: { Spaces: { capBytes: 0 } } })).toThrow(/pruneSpaces/);
     for (const bad of ['', '.', '..', '.hidden', 'a/b', 'a\\b']) {
       expect(() => prune(dirs, { kinds: { [bad]: { capBytes: 0 } } })).toThrow(/not a cache kind/);
     }

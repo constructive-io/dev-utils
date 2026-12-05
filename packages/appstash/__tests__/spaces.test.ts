@@ -111,6 +111,25 @@ describe('spaces', () => {
       expect(() => keepSpace(dirs, 'missing')).toThrow(/no space/);
     });
 
+    it('finds a space by a relative path to its folder', () => {
+      const folder = space(dirs, 'rel');
+      const relative = path.relative(process.cwd(), folder);
+      expect(getSpace(dirs, relative)?.home).toBe(folder);
+      expect(keepSpace(dirs, relative)).toBe(folder);
+    });
+
+    it('never follows a spaces folder that is a link', () => {
+      if (process.platform === 'win32') return;
+      const elsewhere = path.join(tempBase, 'elsewhere');
+      fs.mkdirSync(path.join(elsewhere, '2020-01-02_old'), { recursive: true });
+      fs.writeFileSync(path.join(elsewhere, '2020-01-02_old', SPACE_RECORD), JSON.stringify({ name: 'old', last_used: '2020-01-02T00:00:00+00:00' }));
+      fs.mkdirSync(dirs.cache, { recursive: true });
+      fs.symlinkSync(elsewhere, spacesRoot(dirs));
+      expect(listSpaces(dirs)).toEqual([]);
+      pruneSpaces(dirs, { capBytes: 0 });
+      expect(fs.existsSync(path.join(elsewhere, '2020-01-02_old'))).toBe(true);
+    });
+
     it('lists spaces, the most lately used first, with sizes', () => {
       const a = space(dirs, 'a');
       const b = space(dirs, 'b');
@@ -208,6 +227,14 @@ describe('spaces', () => {
       expect(readRecord(folder).version).toBe(SPACE_VERSION + 1);
     });
 
+    it('records a file called __proto__ like any other', () => {
+      const folder = space(dirs, 'proto');
+      fs.writeFileSync(path.join(folder, '__proto__'), 'x');
+      recordMade(dirs, 'proto', ['__proto__']);
+      expect(Object.keys(readRecord(folder).made)).toEqual(['__proto__']);
+      expect(getSpace(dirs, 'proto')?.keptWhy).toBeNull();
+    });
+
     it('refuses to record a file outside the space', () => {
       space(dirs, 'outside');
       expect(() => recordMade(dirs, 'outside', [path.join(tempBase, 'elsewhere.txt')])).toThrow(/not in the space/);
@@ -245,6 +272,17 @@ describe('spaces', () => {
       expect(fs.existsSync(oldest)).toBe(false);
       expect(fs.existsSync(middle)).toBe(false);
       for (const stays of [kept, personal, recent]) expect(fs.existsSync(stays)).toBe(true);
+    });
+
+    it('clears what a removal by a process that has ended left behind', () => {
+      filled('a', 10, 0);
+      const { spawnSync } = require('child_process');
+      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const leftover = path.join(spacesRoot(dirs), `.removing-2020-01-02_x-${dead}`);
+      fs.mkdirSync(leftover);
+      expect(listSpaces(dirs).map((s) => s.name)).toEqual(['a']);
+      pruneSpaces(dirs, { capBytes: 1 << 30 });
+      expect(fs.existsSync(leftover)).toBe(false);
     });
 
     it('lets nothing go without a cap', () => {

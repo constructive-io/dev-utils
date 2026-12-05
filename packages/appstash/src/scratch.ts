@@ -141,7 +141,9 @@ export function scratchRoot(dirs: ScratchDirs): string {
     if (code === 'EEXIST' || code === 'ENOTDIR') throw new Error(`${root} is not a folder; scratch folders cannot be made in it`);
     throw err;
   }
-  const seen = fs.statSync(root);
+  // lstat: a link at the root is refused, never followed (its target's modes are not ours to change).
+  const seen = fs.lstatSync(root);
+  if (seen.isSymbolicLink()) throw new Error(`${root} is a link; scratch folders are only made in a real folder`);
   if (!seen.isDirectory()) throw new Error(`${root} is not a folder; scratch folders cannot be made in it`);
   if (typeof process.getuid === 'function') {
     if (seen.uid !== process.getuid()) throw new Error(`${root} belongs to another user; point tmpRoot at a folder of your own`);
@@ -249,7 +251,10 @@ export function surveyScratch(dirs: ScratchDirs, options: { graceMs?: number; si
 /**
  * Remove every scratch folder whose process has ended and that has not changed for `graceMs`
  * (ten minutes): a process id can be taken again, and a folder can be handed to a process that
- * outlives the one that made it. Never throws.
+ * outlives the one that made it. "Changed" is the folder's own modification time, which moves when
+ * a file is added, removed or renamed directly in it, not when a file in it is rewritten or something
+ * deeper changes. A process that takes over a folder from one that ends should mark it kept, or
+ * touch the folder itself (`fs.utimesSync`) more often than the grace period. Never throws.
  */
 export function sweep(dirs: ScratchDirs, options: SweepOptions = {}): SweepResult {
   const { keptToo = false } = options;

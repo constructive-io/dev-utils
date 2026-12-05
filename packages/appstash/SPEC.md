@@ -44,7 +44,11 @@ Rules for every reader and writer:
   cannot be read counts 0.
 - "Changed" is a path's modification time (`mtime`). "Used" is defined per section.
 - Removal is whole-tree and best-effort: another process may be removing the same thing. A remover
-  counts bytes as freed only when the path is gone afterwards.
+  counts bytes as freed only when the path is confirmed gone afterwards (`lstat` fails with
+  `ENOENT`/`ENOTDIR`); a path that cannot be looked at is treated as still there, and a marker
+  that cannot be looked at as present.
+- A root (the scratch root, a cache kind folder, the spaces folder) that is itself a symbolic link
+  is not used: a reader lists nothing in it and a writer refuses it.
 
 ## 2. Scratch folders
 
@@ -71,7 +75,7 @@ Since `what` may contain `-`, a reader splits at the first `-` (after `pid`) and
 ### The root
 
 Before making a folder in it, a writer MUST make the root if missing with mode `0700`, and MUST
-check (on POSIX) that it is a folder owned by the current user. If the group or others can write it,
+check (with `lstat`; on POSIX) that it is a real folder, not a link, owned by the current user. If the group or others can write it,
 the writer removes those bits. If it is not a folder or belongs to someone else, the writer MUST
 refuse.
 
@@ -104,6 +108,10 @@ symbolic link, is ignored.
 
 - A **sweep** removes every `ended` folder. Any tool MAY sweep on its way in. The grace period
   guards against pid reuse and against a folder handed to a process that outlives its maker.
+- The grace period is measured from the folder's **own** `mtime` only. That moves when an entry is
+  added, removed or renamed directly in the folder, not when a file in it is rewritten or something
+  in a subfolder changes. A process that takes over a folder from one that ends MUST mark it kept,
+  or touch the folder itself more often than the grace period.
 - A sweep SHOULD run at most once an hour per root: it touches `.swept` in the root and skips while
   that file's `mtime` is less than an hour old.
 - **tidy**, when not a dry run, also removes `kept` folders (their process has ended).
@@ -111,7 +119,8 @@ symbolic link, is ignored.
 
 ## 3. Cache kinds and caps
 
-A cache kind is a folder `<cache>/<kind>` whose name does not start with `.` and is not `spaces`.
+A cache kind is a folder `<cache>/<kind>` whose name does not start with `.` and is not `spaces` in
+any letter case (on a case-insensitive filesystem `Spaces` is the same folder).
 Its entries are its direct children whose names do not start with `.`. An entry, file or folder, is
 removed whole; nothing removes part of an entry.
 
@@ -150,8 +159,9 @@ goes when:
 3. If `capBytes` is set, entries not kept, not recent and not already going go in order of last use,
    oldest first (ties by name), until the total of what stays is at most `capBytes`.
 4. If the total is still over the cap, the report says so (`held`), and nothing else goes.
-5. Before removing an entry, a writer measures its last use again and checks its kept markers again.
-   If it was used since it was measured, or has been marked kept, it stays.
+5. Before removing an entry, a writer measures its last use again and checks the entry's and the
+   kind's kept markers again. If it was used since it was measured, or either has been marked kept,
+   it stays.
 
 ## 4. Spaces
 
@@ -256,8 +266,10 @@ A space is **kept** (never trimmed) when, checked in this order:
 3. `kept` is `true`;
 4. it holds a file that is a person's: walking its working folder, every non-folder whose name and
    folders do not start with `.` (and not the top-level `space.json`) is either in `made` with an
-   `mtime` no later than recorded (+1 ms), or the space is kept;
-5. a folder in it cannot be listed, or a file in it cannot be looked at (doubt keeps).
+   `mtime` no later than recorded (+1 ms), or the space is kept. Names starting with `.` (a
+   `.env`, everything under `.git/`) never keep a space: work kept only there needs `kept: true`;
+5. a folder in it cannot be listed, a file in it cannot be looked at, or a folder in it is found to
+   be a link when the walk goes into it (doubt keeps). Walkers never follow links.
 
 A space that is not kept is **cache**. A space folder with no `space.json` at all is read as an empty
 record: cache when it holds nothing, kept as soon as it holds a file (nothing is in its `made`).
@@ -273,8 +285,14 @@ A tool MAY keep more than these rules say (media-engine also keeps any space hol
   is at most the cap. A space goes **whole** (its folder, record included), never in part.
 - A space never goes when it is kept, or when it was used less than the recent window ago (one day).
 - Without a cap, nothing goes.
-- Before removing a space, a writer reads its record again and checks the kept rules again. If it is
-  kept now, or was used since it was chosen, it stays.
+- To remove a space, a writer takes its lock (`.space.lock`, without making the space folder if it
+  is gone), reads its record again and checks the kept rules again. If it is kept now, or was used
+  since it was chosen, it stays. Otherwise, still holding the lock, it renames the space folder to
+  `.removing-<folder name>-<pid>` in the spaces folder, and only then removes that. A writer that
+  kept or used the space either finished first, or finds the space gone; it MUST NOT make the folder
+  again to write a record into it (except `space`, which then makes a new space).
+- A `.removing-…-<pid>` folder whose process has ended is what an interrupted removal left, and any
+  writer MAY remove it.
 
 ## 5. Tidy
 
@@ -312,14 +330,21 @@ The engine's scratch folders (#84) already follow section 2. These are the place
    `flock` without a native module. #85 holds `flock` on a `.space.json.lock` file. The two do not
    see each other's locks; the engine should take the `.space.lock` folder as well (it may keep
    `flock`).
-5. **Cache entries.** This spec trims whole entries (direct children of a kind folder) and honours
+5. **Removing a space.** This spec removes a space under its lock and renames it to
+   `.removing-<folder>-<pid>` before deleting it, so a concurrent keep is never lost. #85's `trim`
+   rechecks the record and then calls `rmtree` without the lock. The engine should take the lock
+   and rename first, and clear `.removing-…` folders of ended processes.
+6. **Linked roots.** This spec refuses a scratch root that is a symbolic link (checked with
+   `lstat`). #84's `_ready` uses `stat`, which follows a link and checks its target. The engine
+   should check with `lstat`.
+7. **Cache entries.** This spec trims whole entries (direct children of a kind folder) and honours
    `.kept` markers on kinds and entries. The engine's `tidy` trims single files anywhere under
    `proxies` and `frames`, after clearing the database rows that name them, and does not read
    `.kept` markers. The engine should at least honour the markers. Trimming whole entries is a
    policy choice for JS tools; the engine's per-file trimming is compatible as long as its entries
    are single files.
-6. **Recent window and default caps** are policy, not format: the engine uses one day for cache
+8. **Recent window and default caps** are policy, not format: the engine uses one day for cache
    files and a 20 GB cap; the reference uses 10 minutes for cache entries and no cap unless one is
    given. Both use one day for spaces.
-7. **Legacy folders.** The engine also sweeps its old `stage-<pid>-…` folders in the system temp
+9. **Legacy folders.** The engine also sweeps its old `stage-<pid>-…` folders in the system temp
    folder. That is the engine's own history and is not part of this spec.
