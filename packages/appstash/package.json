@@ -2,7 +2,7 @@
   "name": "appstash",
   "version": "0.9.0",
   "author": "Constructive <developers@constructive.io>",
-  "description": "Simple, clean application directory resolution",
+  "description": "Simple, clean application directory resolution, with temp folders, cache caps and workspaces that clean up after themselves",
   "main": "index.js",
   "module": "esm/index.js",
   "types": "index.d.ts",
@@ -23,7 +23,7 @@
     "copy": "makage assets",
     "clean": "makage clean",
     "prepublishOnly": "npm run build",
-    "build": "makage build",
+    "build": "makage build && makage copy SPEC.md dist --flat",
     "lint": "eslint . --fix",
     "test": "jest",
     "test:watch": "jest --watch"
@@ -38,6 +38,10 @@
     "data",
     "logs",
     "xdg",
-    "appdirs"
+    "appdirs",
+    "tmp",
+    "scratch",
+    "cleanup",
+    "workspace"
   ]
 }

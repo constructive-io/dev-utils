@@ -30,7 +30,9 @@ npm install appstash
 - **Simple API**: Just one function to get all your app directories
 - **Clean structure**: `~/.<tool>/{config,cache,data,logs}` + `/tmp/<tool>`
 - **Graceful fallback**: XDG directories → tmp if home fails
-- **No throws**: Always returns valid paths, never throws errors
+- **No throws**: `appstash()` always returns valid paths, never throws errors
+- **Storage lifecycle**: temp folders that clean up after themselves, capped caches, and named
+  workspaces ("spaces"), with a written on-disk format ([SPEC.md](./SPEC.md)) other languages follow
 - **TypeScript**: Full type definitions included
 - **Zero dependencies**: Pure Node.js implementation
 
@@ -303,10 +305,136 @@ createConfigStore('desktop', {
 });
 ```
 
+## Storage lifecycle
+
+Tools and agents leave files behind: temp folders from killed runs, caches that only grow,
+work folders made "somewhere for now". appstash gives each kind one managed place and a way to
+clean it up, so nothing has to be put in random places. [SPEC.md](./SPEC.md) is the exact on-disk
+format, so a tool in another language (the Python media engine, a Go tool) can see and clean the
+same folders.
+
+| What | Where | Cleaned up |
+| --- | --- | --- |
+| Scratch folders | `<tmp>/<tool>/<pid>-<what>-<random>/` | on `release()`, on exit, on SIGINT/SIGTERM/SIGHUP; a killed process's by `sweep` |
+| Cache kinds | `~/.<tool>/cache/<kind>/<entry>` | `prune` trims each kind to its `capBytes` / `ttlMs`, least lately used first |
+| Spaces | `~/.<tool>/cache/spaces/<YYYY-MM-DD>_<name>/` | `pruneSpaces` trims whole spaces past a cap, never one that is kept or holds a person's work |
+
+`tidy(dirs)` reports all three with sizes, and is a dry run unless you pass `dryRun: false`.
+
+### Scratch folders
+
+```typescript
+import { appstash, scratch, withScratch, sweepNowAndThen } from 'appstash';
+
+const dirs = appstash('mytool');
+
+// Removed however the function ends: returned, thrown, resolved or rejected.
+await withScratch(dirs, 'render', async (folder) => {
+  // ... write intermediate files in folder
+});
+
+// Or hold one yourself. If you never release it, it is removed when the process exits.
+const work = scratch(dirs, 'download');
+work.release();
+
+// Keep one to look into afterwards (tidy removes it once this process has ended):
+const debug = scratch(dirs, 'render', { keep: true });
+
+// On the way in, remove folders that killed runs left (at most once an hour; never throws):
+sweepNowAndThen(dirs);
+```
+
+A folder is named for the process that made it, so a sweep knows whose it is. `sweep(dirs)`
+removes folders whose process is gone **and** that have not changed for 10 minutes, which guards
+against a reused process id. The exit hook removes only this process's folders, never a parent's
+after a fork. The signal hooks are installed only for signals your program does not handle
+itself; if it does, cleanup happens when it exits.
+
+### Cache caps
+
+```typescript
+import { appstash, prune } from 'appstash';
+
+const dirs = appstash('mytool');
+
+const report = prune(dirs, {
+  kinds: {
+    repos: { capBytes: 5 * 2 ** 30 },          // at most 5 GB, least lately used go first
+    responses: { ttlMs: 7 * 24 * 3600 * 1000 }, // nothing older than a week
+    models: { keep: true }                        // never trimmed
+  },
+  dryRun: true                                    // say what would go; omit to remove it
+});
+console.log(report.freed); // bytes freed, or that would be
+```
+
+Each direct child of `<cache>/<kind>` is one entry, removed whole. An entry used in the last 10
+minutes never goes (`recentMs`). A `.kept` file in a kind's folder keeps the whole kind; a `.kept`
+file in an entry folder, or a `.<entry>.kept` file beside it, keeps that entry.
+
+### Spaces
+
+A space is a folder for one piece of work, and the list of spaces is what is being worked on.
+
+```typescript
+import * as fs from 'fs';
+import * as path from 'path';
+import { appstash, space, recordMade, listSpaces, keepSpace, adoptSpace, pruneSpaces } from 'appstash';
+
+const dirs = appstash('mytool');
+
+// Makes ~/.mytool/cache/spaces/2026-01-02_harbour-shorts/ (or reuses the newest of that name)
+const folder = space(dirs, 'harbour shorts', { note: 'three shorts from the talk' });
+
+// Record what the tool wrote, so tidy knows it can be made again:
+fs.writeFileSync(path.join(folder, 'clip.mp4'), data);
+recordMade(dirs, 'harbour-shorts', ['clip.mp4'], { command: 'mytool cut talk.mov' });
+
+listSpaces(dirs, { sized: true }); // most lately used first, with keptWhy and bytes
+keepSpace(dirs, 'harbour-shorts');  // never trimmed (unkeepSpace to undo)
+adoptSpace(dirs, '/some/existing/folder', 'old-run'); // register a folder where it is
+
+pruneSpaces(dirs, { capBytes: 20 * 2 ** 30 }); // least lately used go first, whole
+```
+
+A space is never trimmed when it is kept by hand, adopted, used in the last day, its
+`space.json` cannot be read, or it holds a file the tool did not record in its `made` manifest
+(or that changed after it was recorded): that file is a person's work. Spaces live under `cache`
+because what a tool writes there can be made again; see [SPEC.md](./SPEC.md) for why, and for
+the `space.json` fields.
+
+### Tidy
+
+```typescript
+import { appstash, tidy, formatTidy } from 'appstash';
+
+const dirs = appstash('mytool');
+const options = { kinds: { repos: { capBytes: 5 * 2 ** 30 } }, spaces: { capBytes: 20 * 2 ** 30 } };
+
+console.log(formatTidy(tidy(dirs, options)));                    // what is where, what would go
+console.log(formatTidy(tidy(dirs, { ...options, dryRun: false }))); // and now remove it
+```
+
+```
+temporary folders  /tmp/mytool
+     1.2 GB  2 left by processes that have ended
+cache              ~/.mytool/cache
+     6.1 GB  repos          cap 5.0 GB
+                            would go: 3 entries, 1.1 GB
+spaces             ~/.mytool/cache/spaces  (cap 20 GB)
+     400 MB  2026-01-02_harbour-shorts      kept: holds notes.md, which the tool did not write
+2.3 GB can be given back (run tidy with dryRun: false)
+```
+
+`tidy(dirs)` returns plain data (`TidyReport`), so a CLI can print it, or `--json` it. There is
+no `appstash` command yet; a tool's own `tidy` command is a few lines around `tidy` and
+`formatTidy`.
+
 ## Design Philosophy
 
 - **Simple**: One function, clear structure
 - **Clean**: No pollution of exports, minimal API surface
 - **Graceful**: Never throws, always returns valid paths
 - **Fallback**: XDG only as absolute fallback, not primary
-- **Focused**: Just directory resolution, no state management
+- **Focused**: Directory resolution, and the lifecycle of what goes in those directories
+- **Zero dependencies**: Node.js built-ins only, the storage lifecycle included
