@@ -89,6 +89,21 @@ async function getCachedRepo(repoUrl: string, branch: string) {
 - Mark ephemeral paths so callers know to delete them
 - Store metadata in `.cache.json` or use directory mtime
 
+**Eviction with `prune`:** the TTL check above keeps stale entries from being *used*, but nothing
+removes them. Let `prune` do that, by age and by size, least lately used first:
+
+```typescript
+import { appstash, prune } from 'appstash';
+
+const dirs = appstash('pgpm');
+prune(dirs, { kinds: { repos: { ttlMs: 7 * 24 * 60 * 60 * 1000, capBytes: 2 * 2 ** 30 } } });
+```
+
+Each `cache/repos/<key>` folder is one entry and goes whole. `genomic`'s `CacheManager` keeps its
+clones in `cache/repos/<key>` too, so the same call trims them; its metadata files in
+`cache/metadata` are ignored by `get()` once the clone is gone. A clone a caller must never lose
+gets a `.kept` file inside it.
+
 ## Scenario 3: Template Cloning API Design
 
 **Problem:** Should the system automatically cache template repos when users clone them?
@@ -179,17 +194,84 @@ function log(message: string) {
 
 **Ephemeral temp files:**
 ```typescript
-import { appstash, resolve } from 'appstash';
+import { appstash, withScratch } from 'appstash';
 import * as fs from 'fs';
+import * as path from 'path';
 
 const dirs = appstash('pgpm');
-const tmpFile = resolve(dirs, 'tmp', 'work', 'temp.txt');
 
-fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
-fs.writeFileSync(tmpFile, 'temporary data');
+// <tmp>/pgpm/<pid>-work-<random>/, removed when the function ends, however it ends.
+// If the process is killed first, a later sweep removes it.
+withScratch(dirs, 'work', (folder) => {
+  fs.writeFileSync(path.join(folder, 'temp.txt'), 'temporary data');
+});
+```
 
-// Clean up when done
-fs.rmSync(path.dirname(tmpFile), { recursive: true, force: true });
+## Scenario 4: Agents and Tools Putting Work in Random Places
+
+**Problem:** An agent or a script needs somewhere to put a piece of work for a while: a cut being
+tried, a batch of renders, a report draft. It makes `~/scratch/something`, and nobody ever knows
+what it was or whether it can go.
+
+**Solution:** A space. It is a dated folder with a record of what made it and why, listed with
+the others, and trimmed like a cache unless someone's work is in it.
+
+```typescript
+import { appstash, space, recordMade, listSpaces } from 'appstash';
+
+const dirs = appstash('mytool');
+const folder = space(dirs, 'quarterly-report', { note: 'charts for the Q3 report' });
+// write into folder, then record what the tool made:
+recordMade(dirs, 'quarterly-report', ['charts/revenue.png'], { command: 'mytool charts q3.csv' });
+
+for (const one of listSpaces(dirs, { sized: true })) {
+  console.log(one.name, one.bytes, one.keptWhy ?? 'cache');
+}
+```
+
+**Key points:**
+- A CLI can print just the path so `cd "$(mytool space NAME)"` works.
+- An agent's name and session id (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_SESSION_ID`, …) are recorded
+  in `made_by`, so the list says who made each space.
+- A file a person adds or edits keeps the space; so does `keepSpace`. Names starting with `.`
+  (`.env`, anything in `.git/`) do not count, so use `keepSpace` for work kept only there. Copy
+  finished results out.
+- An existing folder can be registered where it is with `adoptSpace`; it is never removed.
+
+## Scenario 5: A `tidy` Command
+
+**Problem:** Users ask "what is my tool using on disk, and can I get it back?"
+
+```typescript
+import { appstash, tidy, formatTidy } from 'appstash';
+
+const dirs = appstash('mytool');
+const yes = process.argv.includes('--yes');
+const report = tidy(dirs, {
+  dryRun: !yes,
+  kinds: { repos: { capBytes: 5 * 2 ** 30 }, downloads: { ttlMs: 30 * 24 * 3600 * 1000 } },
+  spaces: { capBytes: 20 * 2 ** 30 }
+});
+console.log(process.argv.includes('--json') ? JSON.stringify(report, null, 2) : formatTidy(report));
+```
+
+## Scenario 6: Sharing Folders With a Tool in Another Language
+
+**Problem:** A Python (or Go) tool and a JS tool work on the same machine, and each should be able
+to list and clean what the other made.
+
+**Solution:** Both follow [SPEC.md](./SPEC.md): scratch folder names, `space.json`, the `made`
+manifest, `.kept` markers, and the sweep and cap rules. The JS side passes the other tool's
+folders as `dirs` if they differ from appstash's defaults:
+
+```typescript
+import * as os from 'os';
+import * as path from 'path';
+import { appstash, listSpaces } from 'appstash';
+
+// A tool whose cache folder is called "work":
+const dirs = { ...appstash('othertool'), cache: path.join(os.homedir(), '.othertool', 'work') };
+listSpaces(dirs);
 ```
 
 ## Settings by Scenario
@@ -237,6 +319,7 @@ afterEach(() => {
 
 - `appstash` never throws - always returns valid paths
 - Use `ensure: true` option or `ensure(dirs)` function to create directories
-- Tmp directory is never auto-created (caller manages lifecycle)
+- `appstash()` never creates the tmp directory; `scratch()` creates `<tmp>/<tool>` on first use, private to the user
+- Use `scratch`/`withScratch` instead of hand-made temp folders, `prune` instead of hand-written eviction, and `space` instead of folders in random places
 - XDG fallback only triggers if home directory fails
 - For graceful degradation, check `dirs.usedFallback` flag

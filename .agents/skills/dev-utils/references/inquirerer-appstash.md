@@ -1,6 +1,6 @@
 ---
 name: appstash-cli
-description: Use appstash for CLI application directory management. Apply when building CLI tools that need config storage, caching, logging, or update checking.
+description: Use appstash for CLI application directory management. Apply when building CLI tools that need config storage, caching, logging, update checking, temp folders that clean up after themselves, capped caches, or named workspaces (spaces).
 compatibility: Node.js 18+, TypeScript
 metadata:
   author: constructive-io
@@ -18,7 +18,10 @@ Use this skill when:
 - Implementing persistent caching for CLI operations
 - Managing API keys or auth tokens for CLI tools
 - Adding logging to CLI applications
-- Storing temporary files during CLI operations
+- Storing temporary files during CLI operations (`scratch` / `withScratch`)
+- Capping a cache by size or age (`prune`)
+- Giving a piece of work its own folder instead of a random one (`space`)
+- Showing and reclaiming disk use (`tidy`)
 
 ## Installation
 
@@ -316,6 +319,87 @@ describe('CLI config', () => {
 });
 ```
 
+## Storage Lifecycle
+
+appstash also manages what goes in those folders. The on-disk format is written down in the
+package's `SPEC.md`, so tools in other languages (the Python media engine) can see and clean the
+same folders.
+
+### Temp folders: `scratch`, `withScratch`, `sweep`
+
+```typescript
+import { appstash, withScratch, scratch, sweepNowAndThen } from 'appstash';
+
+const dirs = appstash('mycli');
+sweepNowAndThen(dirs); // remove what killed runs left; at most hourly, never throws
+
+await withScratch(dirs, 'render', async (folder) => {
+  // <tmp>/mycli/<pid>-render-<random>/, removed however this ends
+});
+
+const held = scratch(dirs, 'download');      // removed on release(), or on exit / SIGINT / SIGTERM / SIGHUP
+held.release();
+scratch(dirs, 'debug', { keep: true });     // left to look into; tidy removes it after the process ends
+```
+
+Do not make temp folders by hand with `fs.mkdtempSync(os.tmpdir())`: they are never cleaned up
+when the process is killed. A sweep judges a folder by its own modification time only (rewriting a
+file inside does not count), so a process that takes over a folder from one that ends should pass
+`keep: true` or touch the folder.
+
+### Cache caps: `prune`
+
+```typescript
+import { appstash, prune } from 'appstash';
+
+prune(appstash('mycli'), {
+  kinds: {
+    repos: { capBytes: 5 * 2 ** 30 },              // least lately used go first
+    responses: { ttlMs: 7 * 24 * 60 * 60 * 1000 },  // and/or by age
+    models: { keep: true }                          // never
+  },
+  dryRun: false
+});
+```
+
+Each child of `cache/<kind>/` is an entry, removed whole. `.kept` in the kind folder, `.kept` in
+an entry folder, or `.<entry>.kept` beside it keeps it. Entries used in the last 10 minutes stay.
+
+### Spaces: `space`, `recordMade`, `listSpaces`, `keepSpace`, `adoptSpace`, `touchSpace`
+
+```typescript
+import * as fs from 'fs';
+import * as path from 'path';
+import { appstash, space, recordMade, listSpaces, keepSpace } from 'appstash';
+
+const dirs = appstash('mycli');
+const folder = space(dirs, 'harbour shorts', { note: 'three shorts' });
+// -> ~/.mycli/cache/spaces/YYYY-MM-DD_harbour-shorts/ (newest of that name reused)
+fs.writeFileSync(path.join(folder, 'clip.mp4'), clipBytes); // the tool writes its output...
+recordMade(dirs, 'harbour-shorts', ['clip.mp4'], { command: 'mycli cut talk.mov' });
+listSpaces(dirs, { sized: true }); // name, path, lastUsed, keptWhy, bytes
+keepSpace(dirs, 'harbour-shorts');
+```
+
+A space is cache, trimmed whole by `pruneSpaces(dirs, { capBytes })`, unless it is kept by hand,
+adopted, used in the last day, has an unreadable `space.json`, or holds a file not in its `made`
+manifest (or changed since): that is a person's work. Dot-named files (`.env`, `.git/`) never
+keep a space; use `keepSpace` for those. A CLI's `space NAME` command should print
+only the path, so `cd "$(mycli space NAME)"` works.
+
+### Reporting: `tidy`, `formatTidy`
+
+```typescript
+import { appstash, tidy, formatTidy } from 'appstash';
+
+const report = tidy(appstash('mycli'), {
+  dryRun: !argv.yes,                   // a dry run by default
+  kinds: { repos: { capBytes: 5 * 2 ** 30 } },
+  spaces: { capBytes: 20 * 2 ** 30 }
+});
+console.log(argv.json ? JSON.stringify(report, null, 2) : formatTidy(report));
+```
+
 ## API Reference
 
 ### `appstash(tool, options?)`
@@ -350,6 +434,21 @@ Create directories if they don't exist.
 - `dirs`: Result from `appstash()`
 
 **Returns:** `{ created: string[], usedFallback: boolean }`
+
+### Storage lifecycle
+
+| Function | Does |
+|----------|------|
+| `scratch(dirs, what, { keep? })` | Make `<tmp>/<tool>/<pid>-<what>-<random>`; returns `{ path, kept, release() }` |
+| `withScratch(dirs, what, fn)` | Run `fn(folder)` (sync or async) and remove the folder however it ends |
+| `surveyScratch(dirs)` / `sweep(dirs, { keptToo? })` / `sweepNowAndThen(dirs)` | List / remove folders whose process ended and that are unchanged for 10 minutes |
+| `prune(dirs, { kinds, dryRun?, recentMs? })` | Trim `cache/<kind>` entries by `capBytes` / `ttlMs`, oldest-used first; returns `PruneReport` |
+| `space(dirs, name, { note?, keep? })` | Make or reuse `cache/spaces/<YYYY-MM-DD>_<name>/`; returns its path |
+| `getSpace` / `listSpaces` / `keepSpace` / `unkeepSpace` / `touchSpace` | Read and mark spaces, by name or path |
+| `recordMade(dirs, space, files, { command?, sources? })` | Add files to the `made` manifest |
+| `adoptSpace(dirs, folder, name?)` | Register an existing folder as a space, where it is |
+| `pruneSpaces(dirs, { capBytes?, recentMs?, dryRun? })` | Trim whole spaces past a cap, never kept ones |
+| `tidy(dirs, opts)` / `formatTidy(report)` | Report (and with `dryRun: false`, reclaim) all of the above |
 
 ## References
 
