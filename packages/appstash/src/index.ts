@@ -283,6 +283,8 @@ export type {
   ClientConfig,
   ConfigStore,
   ConfigStoreOptions,
+  ContextApp,
+  ContextAppEndpoint,
   ContextConfig,
   ContextCredentials,
   ContextTargetEndpoint,
