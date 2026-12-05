@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [0.10.0](https://github.com/constructive-io/dev-utils/compare/appstash@0.9.0...appstash@0.10.0) (2026-12-05)
+
+### Bug Fixes
+
+- **appstash:** address review: never follow linked roots, lock space removal, safer lock, manifest keys ([cd4ac82](https://github.com/constructive-io/dev-utils/commit/cd4ac823818edef34acf5e4c29b1274a2534c50f))
+
+### Features
+
+- **appstash:** storage lifecycle: scratch folders, cache caps, spaces and tidy ([9787518](https://github.com/constructive-io/dev-utils/commit/97875180ac99bd042cb18bb2eb85eb1b5cbe64fe))
+
 # [0.9.0](https://github.com/constructive-io/dev-utils/compare/appstash@0.8.2...appstash@0.9.0) (2026-11-27)
 
 ### Features
