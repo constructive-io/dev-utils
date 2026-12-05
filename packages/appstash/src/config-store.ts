@@ -5,12 +5,37 @@ import { appstash, DIRECTORY_MODE, resolve } from './index';
 
 export interface ContextTargetEndpoint {
   endpoint: string;
+  kind?: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/** One endpoint of an app on a network, e.g. its data plane and its auth plane. */
+export interface ContextAppEndpoint {
+  name: string;
+  kind?: string;
+  url: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * An app (a database) on a network, listed inside that network's context.
+ * Keyed by the database id, with the database name for display and lookup.
+ */
+export interface ContextApp {
+  id: string;
+  name: string;
+  ownerId?: string;
+  endpoints: ContextAppEndpoint[];
+  metadata?: Record<string, unknown>;
 }
 
 export interface ContextConfig {
   name: string;
   endpoint: string;
   targets?: Record<string, ContextTargetEndpoint>;
+  apps?: ContextApp[];
   createdAt: string;
   updatedAt: string;
 }
@@ -86,6 +111,9 @@ export interface ConfigStore {
   getCurrentContext(): ContextConfig | null;
   setCurrentContext(name: string): boolean;
   getTargetEndpoint(targetName: string, contextName?: string): string | null;
+
+  upsertContextApp(contextName: string, app: ContextApp): ContextConfig;
+  removeContextApp(contextName: string, id: string): ContextConfig;
 
   setCredentials(contextName: string, creds: ContextCredentials): void;
   getCredentials(contextName: string): ContextCredentials | null;
@@ -217,17 +245,53 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
 
   function createContext(name: string, options: { endpoint: string; targets?: Record<string, ContextTargetEndpoint> }): ContextConfig {
     const now = new Date().toISOString();
-    const context: ContextConfig = {
+    const filePath = contextPath(name);
+    const existing = readJson<Record<string, unknown> | null>(filePath, null);
+    // A context that exists keeps its apps, its creation time, and any field a newer writer added.
+    const context = {
+      ...(existing ?? {}),
       name,
       endpoint: options.endpoint,
-      createdAt: now,
+      createdAt: (existing?.createdAt as string | undefined) ?? now,
       updatedAt: now,
-    };
+    } as ContextConfig;
     if (options.targets) {
       context.targets = options.targets;
+    } else {
+      delete context.targets;
     }
-    writeJson(contextPath(name), context);
+    writeJson(filePath, context);
     return context;
+  }
+
+  /** Add an app to a context, or replace the app with the same id. */
+  function upsertContextApp(contextName: string, app: ContextApp): ContextConfig {
+    const context = loadContext(contextName);
+    if (!context) {
+      throw new Error(`No context named "${contextName}" is stored, so the app could not be added to it.`);
+    }
+    const apps = Array.isArray(context.apps) ? [...context.apps] : [];
+    const index = apps.findIndex((entry) => entry.id === app.id);
+    if (index === -1) {
+      apps.push(app);
+    } else {
+      apps[index] = app;
+    }
+    const updated: ContextConfig = { ...context, apps, updatedAt: new Date().toISOString() };
+    writeJson(contextPath(contextName), updated);
+    return updated;
+  }
+
+  /** Drop an app from a context by its database id. */
+  function removeContextApp(contextName: string, id: string): ContextConfig {
+    const context = loadContext(contextName);
+    if (!context) {
+      throw new Error(`No context named "${contextName}" is stored, so no app could be removed from it.`);
+    }
+    const apps = (context.apps ?? []).filter((entry) => entry.id !== id);
+    const updated: ContextConfig = { ...context, apps, updatedAt: new Date().toISOString() };
+    writeJson(contextPath(contextName), updated);
+    return updated;
   }
 
   function listContexts(): ContextConfig[] {
@@ -471,6 +535,8 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     getCurrentContext,
     setCurrentContext,
     getTargetEndpoint,
+    upsertContextApp,
+    removeContextApp,
     setCredentials,
     getCredentials,
     removeCredentials,
