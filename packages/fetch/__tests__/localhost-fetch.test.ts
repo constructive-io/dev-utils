@@ -194,3 +194,23 @@ describe('fetch with *.localhost, an answer cut short', () => {
     expect(outcome).toBe('rejected');
   });
 });
+
+describe('fetch with *.localhost, an answer with no body', () => {
+  it.each([204, 205, 304])('resolves a %i answer with no body', async (status) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(status);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+
+    const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
+    const outcome = await Promise.race([
+      answer.then(async (res) => `${res.status} ${await res.text()}`.trim(), (err: Error) => `rejected: ${err.message}`),
+      new Promise((resolve) => setTimeout(() => resolve('still pending after 2 s'), 2000)),
+    ]);
+
+    expect(outcome).toBe(String(status));
+  });
+});
