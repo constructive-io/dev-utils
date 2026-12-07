@@ -221,3 +221,25 @@ describe('fetch with *.localhost, an answer with no body', () => {
     expect(outcome).toBe(String(status));
   });
 });
+
+describe('fetch with *.localhost, a signal that has already aborted', () => {
+  it('rejects at once and sends nothing', async () => {
+    let received = 0;
+    const server = http.createServer((_req, res) => {
+      received += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const controller = new AbortController();
+    controller.abort();
+
+    const outcome = await within2s(
+      createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}', signal: controller.signal }).then(() => 'resolved', () => 'rejected'),
+    );
+
+    expect({ outcome, received }).toEqual({ outcome: 'rejected', received: 0 });
+  });
+});

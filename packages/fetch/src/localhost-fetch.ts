@@ -53,6 +53,12 @@ function buildNodeFetch(
     const connectHost = loopback === false ? 'localhost' : loopback;
 
     return new Promise((resolve, reject) => {
+      // An abort listener never fires for a signal that has already aborted.
+      if (init?.signal?.aborted) {
+        reject(new Error('The operation was aborted'));
+        return;
+      }
+
       const headers: Record<string, string> = {
         Host: originalHost,
       };
