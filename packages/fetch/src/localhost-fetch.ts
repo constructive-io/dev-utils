@@ -79,6 +79,7 @@ function buildNodeFetch(
       }, (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('error', reject);
         res.on('end', () => {
           const body = Buffer.concat(chunks);
           resolve(new Response(body, {

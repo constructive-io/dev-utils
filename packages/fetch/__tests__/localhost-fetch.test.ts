@@ -173,3 +173,24 @@ describe('fetch with *.localhost (loopback option)', () => {
     expect(json.host).toBe(`api.localhost:${port}`);
   });
 });
+
+describe('fetch with *.localhost, an answer cut short', () => {
+  it('rejects when the connection closes before the whole answer arrived', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+      res.write('{"data":');
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+
+    const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
+    const outcome = await Promise.race([
+      answer.then(() => 'resolved', () => 'rejected'),
+      new Promise((resolve) => setTimeout(() => resolve('still pending after 2 s'), 2000)),
+    ]);
+
+    expect(outcome).toBe('rejected');
+  });
+});
