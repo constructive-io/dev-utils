@@ -47,6 +47,19 @@ afterAll(() => {
   for (const server of openServers) server.close();
 });
 
+/** What `outcome` settled to, or "still pending after 2 s"; the timer ends with the race, so it holds no test run open. */
+async function within2s(outcome: Promise<string>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve('still pending after 2 s'), 2000);
+  });
+  try {
+    return await Promise.race([outcome, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe('isLocalhostSubdomain', () => {
   it('returns true for *.localhost', () => {
     expect(isLocalhostSubdomain('auth.localhost')).toBe(true);
@@ -186,10 +199,7 @@ describe('fetch with *.localhost, an answer cut short', () => {
     const { port } = server.address() as AddressInfo;
 
     const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
-    const outcome = await Promise.race([
-      answer.then(() => 'resolved', () => 'rejected'),
-      new Promise((resolve) => setTimeout(() => resolve('still pending after 2 s'), 2000)),
-    ]);
+    const outcome = await within2s(answer.then(() => 'resolved', () => 'rejected'));
 
     expect(outcome).toBe('rejected');
   });
@@ -206,10 +216,7 @@ describe('fetch with *.localhost, an answer with no body', () => {
     const { port } = server.address() as AddressInfo;
 
     const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
-    const outcome = await Promise.race([
-      answer.then(async (res) => `${res.status} ${await res.text()}`.trim(), (err: Error) => `rejected: ${err.message}`),
-      new Promise((resolve) => setTimeout(() => resolve('still pending after 2 s'), 2000)),
-    ]);
+    const outcome = await within2s(answer.then(async (res) => `${res.status} ${await res.text()}`.trim(), (err: Error) => `rejected: ${err.message}`));
 
     expect(outcome).toBe(String(status));
   });
