@@ -290,6 +290,9 @@ export type {
   ContextTargetEndpoint,
   Credentials,
   GlobalSettings,
+  ProjectApi,
+  ProjectEntry,
+  ProjectEntryInput,
   SecretCodec,
 } from './config-store';
 export { assertContextName, createConfigStore } from './config-store';

@@ -40,6 +40,23 @@ export interface ContextConfig {
   updatedAt: string;
 }
 
+/** One database that a project uses on one network. */
+export interface ProjectApi {
+  network: string;
+  app: string;
+}
+
+/** A project entry in the shared store. Unknown top-level fields belong to their owning app. */
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  apis: ProjectApi[];
+  [key: string]: unknown;
+}
+
+/** Shared fields to write into a project entry. Fields absent from the input stay unchanged. */
+export type ProjectEntryInput = Partial<ProjectEntry>;
+
 export interface ContextCredentials {
   token: string;
   expiresAt?: string;
@@ -114,6 +131,11 @@ export interface ConfigStore {
 
   upsertContextApp(contextName: string, app: ContextApp): ContextConfig;
   removeContextApp(contextName: string, id: string): ContextConfig;
+
+  listProjects(): ProjectEntry[];
+  getProject(id: string): ProjectEntry | null;
+  upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry;
+  removeProject(id: string): boolean;
 
   setCredentials(contextName: string, creds: ContextCredentials): void;
   getCredentials(contextName: string): ContextCredentials | null;
@@ -196,6 +218,60 @@ const ownValue = <T>(map: Record<string, T>, key: string): T | undefined =>
 /** A map the store writes by a caller's key; with no prototype, a key such as `__proto__` is a plain entry. */
 const keyedMap = <T>(entries: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), entries);
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function assertProjectId(id: string): void {
+  if (typeof id === 'string' && id !== '') return;
+  throw new Error('A project id must be a non-empty string.');
+}
+
+function validateProjectApi(api: unknown, index: number, projectId: string, filePath: string): asserts api is ProjectApi {
+  const where = `Invalid project entry "${projectId}" in ${filePath}: apis[${index}]`;
+  if (!isRecord(api)) {
+    throw new Error(`${where} must be an object.`);
+  }
+  if (typeof api.network !== 'string' || api.network === '') {
+    throw new Error(`${where} must have a non-empty network string.`);
+  }
+  if (typeof api.app !== 'string' || api.app === '') {
+    throw new Error(`${where} must have a non-empty app string.`);
+  }
+}
+
+function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
+  const where = `Invalid project entry "${projectId}" in ${filePath}:`;
+  if (!isRecord(entry)) {
+    throw new Error(`${where} the entry must be an object.`);
+  }
+  if (typeof entry.id !== 'string' || entry.id === '') {
+    throw new Error(`${where} id must be a non-empty string.`);
+  }
+  if (typeof entry.name !== 'string' || entry.name === '') {
+    throw new Error(`${where} name must be a non-empty string.`);
+  }
+  if (!Array.isArray(entry.apis)) {
+    throw new Error(`${where} apis must be a list.`);
+  }
+  const networks = new Set<string>();
+  entry.apis.forEach((api, index) => {
+    validateProjectApi(api, index, projectId, filePath);
+    if (networks.has(api.network)) {
+      throw new Error(`${where} apis has more than one entry for network "${api.network}".`);
+    }
+    networks.add(api.network);
+  });
+}
+
+function definedFields(entry: ProjectEntryInput): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (value !== undefined) fields[key] = value;
+  }
+  return fields;
+}
+
 export function createConfigStore(toolName: string, options?: ConfigStoreOptions): ConfigStore {
   const stashName = options?.stashName ?? toolName;
   const codec = options?.codec;
@@ -220,6 +296,10 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
 
   function credentialsPath(): string {
     return resolve(dirs, 'config', 'credentials.json');
+  }
+
+  function projectsPath(): string {
+    return resolve(dirs, 'config', 'projects.json');
   }
 
   function contextPath(name: string): string {
@@ -292,6 +372,57 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     const updated: ContextConfig = { ...context, apps, updatedAt: new Date().toISOString() };
     writeJson(contextPath(contextName), updated);
     return updated;
+  }
+
+  function loadProjects(): Record<string, ProjectEntry> {
+    const filePath = projectsPath();
+    const stored = readJson<unknown>(filePath, {});
+    if (!isRecord(stored)) {
+      throw new Error(`Invalid projects store in ${filePath}: the top level must be an object.`);
+    }
+    const projects: Record<string, ProjectEntry> = Object.create(null);
+    for (const [key, entry] of Object.entries(stored)) {
+      validateProjectEntry(entry, key, filePath);
+      projects[key] = { ...entry, id: key };
+    }
+    return projects;
+  }
+
+  function saveProjects(projects: Record<string, ProjectEntry>): void {
+    writeJson(projectsPath(), keyedMap(projects));
+  }
+
+  function listProjects(): ProjectEntry[] {
+    return Object.values(loadProjects());
+  }
+
+  function getProject(id: string): ProjectEntry | null {
+    assertProjectId(id);
+    return ownValue(loadProjects(), id) ?? null;
+  }
+
+  function upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry {
+    assertProjectId(id);
+    const filePath = projectsPath();
+    const projects = loadProjects();
+    const merged = {
+      ...(ownValue(projects, id) ?? {}),
+      ...definedFields(entry),
+      id,
+    } as ProjectEntry;
+    validateProjectEntry(merged, id, filePath);
+    projects[id] = merged;
+    saveProjects(projects);
+    return merged;
+  }
+
+  function removeProject(id: string): boolean {
+    assertProjectId(id);
+    const projects = loadProjects();
+    if (!ownValue(projects, id)) return false;
+    delete projects[id];
+    saveProjects(projects);
+    return true;
   }
 
   function listContexts(): ContextConfig[] {
@@ -537,6 +668,10 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     getTargetEndpoint,
     upsertContextApp,
     removeContextApp,
+    listProjects,
+    getProject,
+    upsertProject,
+    removeProject,
     setCredentials,
     getCredentials,
     removeCredentials,
