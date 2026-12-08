@@ -6,9 +6,6 @@ import { sleepSync } from './storage-utils';
 
 export interface ContextTargetEndpoint {
   endpoint: string;
-  kind?: string;
-  tags?: string[];
-  metadata?: Record<string, unknown>;
 }
 
 export interface ContextConfig {
@@ -269,29 +266,35 @@ const keyedMap = <T>(entries: Record<string, T>): Record<string, T> => Object.as
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+/** How an entry is named in a message: its id, or its position when the id is unusable. */
+const entryLabel = (entry: unknown, index: number): string =>
+  isRecord(entry) && isNonEmptyString(entry.id) ? entry.id : `at index ${index}`;
+
 function assertProjectId(id: string): void {
-  if (typeof id !== 'string' || id === '') throw new Error('A project id must be a non-empty string.');
+  if (!isNonEmptyString(id)) throw new Error('A project id must be a non-empty string.');
 }
 
 function projectScopeProblem(scope: unknown): string | null {
   if (!isRecord(scope)) return 'scope must be an object.';
-  if (typeof scope.userId !== 'string' || scope.userId === '') return 'scope.userId must be a non-empty string.';
-  if (typeof scope.network !== 'string' || scope.network === '') return 'scope.network must be a non-empty string.';
+  if (!isNonEmptyString(scope.userId)) return 'scope.userId must be a non-empty string.';
+  if (!isNonEmptyString(scope.network)) return 'scope.network must be a non-empty string.';
   return null;
 }
 
 function projectApiProblem(api: unknown): string | null {
   if (!isRecord(api)) return 'must be an object.';
-  if (typeof api.network !== 'string' || api.network === '') return 'must have a non-empty network string.';
-  if (typeof api.app !== 'string' || api.app === '') return 'must have a non-empty app string.';
-  if (typeof api.name !== 'string' || api.name === '') return 'must have a non-empty name string.';
+  if (!isNonEmptyString(api.network)) return 'must have a non-empty network string.';
+  if (!isNonEmptyString(api.app)) return 'must have a non-empty app string.';
+  if (!isNonEmptyString(api.name)) return 'must have a non-empty name string.';
   if (!Array.isArray(api.endpoints)) return 'must have an endpoints list.';
 
   for (const [index, endpoint] of api.endpoints.entries()) {
     const where = `endpoints[${index}]`;
     if (!isRecord(endpoint)) return `${where} must be an object.`;
-    if (typeof endpoint.name !== 'string' || endpoint.name === '') return `${where} must have a non-empty name string.`;
-    if (typeof endpoint.url !== 'string' || endpoint.url === '') return `${where} must have a non-empty url string.`;
+    if (!isNonEmptyString(endpoint.name)) return `${where} must have a non-empty name string.`;
+    if (!isNonEmptyString(endpoint.url)) return `${where} must have a non-empty url string.`;
     if (endpoint.kind !== undefined && typeof endpoint.kind !== 'string') return `${where} kind must be a string when present.`;
     if (endpoint.tags !== undefined && (!Array.isArray(endpoint.tags) || endpoint.tags.some((tag) => typeof tag !== 'string'))) {
       return `${where} tags must be a list of strings when present.`;
@@ -303,14 +306,14 @@ function projectApiProblem(api: unknown): string | null {
 
 function projectEntryProblem(entry: unknown): string | null {
   if (!isRecord(entry)) return 'the entry must be an object.';
-  if (typeof entry.id !== 'string' || entry.id === '') return 'id must be a non-empty string.';
-  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
+  if (!isNonEmptyString(entry.id)) return 'id must be a non-empty string.';
+  if (!isNonEmptyString(entry.name)) return 'name must be a non-empty string.';
   if (typeof entry.createdAt !== 'number' || !Number.isFinite(entry.createdAt)) return 'createdAt must be a number of epoch milliseconds.';
   const scopeProblem = projectScopeProblem(entry.scope);
   if (scopeProblem) return scopeProblem;
   if (entry.parentId !== undefined && typeof entry.parentId !== 'string') return 'parentId must be a string when present.';
   if (entry.branch !== undefined && typeof entry.branch !== 'string') return 'branch must be a string when present.';
-  if (entry.cwd !== undefined && (typeof entry.cwd !== 'string' || entry.cwd === '')) return 'cwd must be a non-empty string when present.';
+  if (entry.cwd !== undefined && !isNonEmptyString(entry.cwd)) return 'cwd must be a non-empty string when present.';
   if (!Array.isArray(entry.apis)) return 'apis must be a list.';
 
   const bindings = new Set<string>();
@@ -325,19 +328,19 @@ function projectEntryProblem(entry: unknown): string | null {
   return null;
 }
 
-function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
+function validateProjectEntry(entry: unknown, label: string, filePath: string): asserts entry is ProjectEntry {
   const problem = projectEntryProblem(entry);
-  if (problem) throw new Error(`Invalid project entry "${projectId}" in ${filePath}: ${problem}`);
+  if (problem) throw new Error(`Invalid project entry "${label}" in ${filePath}: ${problem}`);
 }
 
 function legacyProjectEntryProblem(entry: unknown): string | null {
   if (!isRecord(entry)) return 'the entry must be an object.';
-  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
+  if (!isNonEmptyString(entry.name)) return 'name must be a non-empty string.';
   if (!Array.isArray(entry.apis)) return 'apis must be a list.';
   for (const [index, api] of entry.apis.entries()) {
     if (!isRecord(api)) return `apis[${index}] must be an object.`;
-    if (typeof api.network !== 'string' || api.network === '') return `apis[${index}] must have a non-empty network string.`;
-    if (typeof api.app !== 'string' || api.app === '') return `apis[${index}] must have a non-empty app string.`;
+    if (!isNonEmptyString(api.network)) return `apis[${index}] must have a non-empty network string.`;
+    if (!isNonEmptyString(api.app)) return `apis[${index}] must have a non-empty app string.`;
   }
   return null;
 }
@@ -429,8 +432,7 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     for (const [index, entry] of (readProjectsRoot().projects as unknown[]).entries()) {
       const problem = projectEntryProblem(entry);
       if (problem) {
-        const label = isRecord(entry) && typeof entry.id === 'string' ? entry.id : `at index ${index}`;
-        console.warn(`Skipping invalid project entry "${label}" in ${projectsFile}: ${problem}`);
+        console.warn(`Skipping invalid project entry "${entryLabel(entry, index)}" in ${projectsFile}: ${problem}`);
         continue;
       }
       entries.push(entry as ProjectEntry);
@@ -484,9 +486,7 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     return locked(projectsFile, () => {
       const ids = new Set<string>();
       for (const [index, entry] of entries.entries()) {
-        const label = isRecord(entry) && typeof entry.id === 'string' && entry.id !== '' ? entry.id : `at index ${index}`;
-        const problem = projectEntryProblem(entry);
-        if (problem) throw new Error(`Invalid project entry "${label}" in ${projectsFile}: ${problem}`);
+        validateProjectEntry(entry, entryLabel(entry, index), projectsFile);
         if (ids.has(entry.id)) throw new Error(`Invalid project entry "${entry.id}" in ${projectsFile}: the id appears more than once.`);
         ids.add(entry.id);
       }
