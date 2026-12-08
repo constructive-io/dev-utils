@@ -11,8 +11,16 @@ export interface ContextTargetEndpoint {
   metadata?: Record<string, unknown>;
 }
 
-/** One endpoint of an app on a network, e.g. its data plane and its auth plane. */
-export interface ContextAppEndpoint {
+export interface ContextConfig {
+  name: string;
+  endpoint: string;
+  targets?: Record<string, ContextTargetEndpoint>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One endpoint family of an embedded database, e.g. its data plane and its auth plane. */
+export interface ProjectApiEndpoint {
   name: string;
   kind?: string;
   url: string;
@@ -20,35 +28,46 @@ export interface ContextAppEndpoint {
   metadata?: Record<string, unknown>;
 }
 
-/** An app (a database) on a network, keyed by database id inside that network's context. */
-export interface ContextApp {
-  id: string;
-  name: string;
-  ownerId?: string;
-  endpoints: ContextAppEndpoint[];
-  metadata?: Record<string, unknown>;
-}
-
-export interface ContextConfig {
-  name: string;
-  endpoint: string;
-  targets?: Record<string, ContextTargetEndpoint>;
-  apps?: ContextApp[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** One database that a project uses on one network. */
+/** One database that a project uses, with the cached endpoints of that database. */
 export interface ProjectApi {
   network: string;
   app: string;
+  name: string;
+  endpoints: ProjectApiEndpoint[];
+}
+
+/** The account that owns a project and the network it signs in to. */
+export interface ProjectScope {
+  userId: string;
+  network: string;
 }
 
 /** A project entry in the shared store. Unknown top-level fields belong to their owning app. */
 export interface ProjectEntry {
   id: string;
   name: string;
+  /** Epoch milliseconds. */
+  createdAt: number;
+  scope: ProjectScope;
+  /** Parent project of a worktree entry. */
+  parentId?: string;
+  /** Branch a worktree entry was made for. */
+  branch?: string;
   apis: ProjectApi[];
+  [key: string]: unknown;
+}
+
+/** A database reference in the old keyed-object store, resolved through a context file. */
+export interface LegacyProjectApi {
+  network: string;
+  app: string;
+}
+
+/** An entry of the old keyed-object store, returned as migration input. */
+export interface LegacyProjectEntry {
+  id: string;
+  name: string;
+  apis: LegacyProjectApi[];
   [key: string]: unknown;
 }
 
@@ -121,13 +140,14 @@ export interface ConfigStore {
   setCurrentContext(name: string): boolean;
   getTargetEndpoint(targetName: string, contextName?: string): string | null;
 
-  upsertContextApp(contextName: string, app: ContextApp): ContextConfig;
-  removeContextApp(contextName: string, id: string): ContextConfig;
-
   listProjects(): ProjectEntry[];
   getProject(id: string): ProjectEntry | null;
   upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry;
   removeProject(id: string): boolean;
+  /** Replace the whole store, for a migration pass. Every entry is validated before anything is written. */
+  replaceProjects(entries: ProjectEntry[]): ProjectEntry[];
+  /** Read the old keyed-object store as migration input. `null` when the file is absent or already migrated. */
+  readLegacyProjects(): LegacyProjectEntry[] | null;
 
   setCredentials(contextName: string, creds: ContextCredentials): void;
   getCredentials(contextName: string): ContextCredentials | null;
@@ -251,38 +271,21 @@ function assertProjectId(id: string): void {
   if (typeof id !== 'string' || id === '') throw new Error('A project id must be a non-empty string.');
 }
 
-function projectEntryProblem(entry: unknown): string | null {
-  if (!isRecord(entry)) return 'the entry must be an object.';
-  if (typeof entry.id !== 'string' || entry.id === '') return 'id must be a non-empty string.';
-  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
-  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
-
-  const networks = new Set<string>();
-  for (const [index, api] of entry.apis.entries()) {
-    const where = `apis[${index}]`;
-    if (!isRecord(api)) return `${where} must be an object.`;
-    if (typeof api.network !== 'string' || api.network === '') return `${where} must have a non-empty network string.`;
-    if (typeof api.app !== 'string' || api.app === '') return `${where} must have a non-empty app string.`;
-    if (networks.has(api.network)) return `apis has more than one entry for network "${api.network}".`;
-    networks.add(api.network);
-  }
+function projectScopeProblem(scope: unknown): string | null {
+  if (!isRecord(scope)) return 'scope must be an object.';
+  if (typeof scope.userId !== 'string' || scope.userId === '') return 'scope.userId must be a non-empty string.';
+  if (typeof scope.network !== 'string' || scope.network === '') return 'scope.network must be a non-empty string.';
   return null;
 }
 
-function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
-  const problem = projectEntryProblem(entry);
-  if (problem) throw new Error(`Invalid project entry "${projectId}" in ${filePath}: ${problem}`);
-}
+function projectApiProblem(api: unknown): string | null {
+  if (!isRecord(api)) return 'must be an object.';
+  if (typeof api.network !== 'string' || api.network === '') return 'must have a non-empty network string.';
+  if (typeof api.app !== 'string' || api.app === '') return 'must have a non-empty app string.';
+  if (typeof api.name !== 'string' || api.name === '') return 'must have a non-empty name string.';
+  if (!Array.isArray(api.endpoints)) return 'must have an endpoints list.';
 
-function contextAppProblem(app: unknown): string | null {
-  if (!isRecord(app)) return 'the app must be an object.';
-  if (typeof app.id !== 'string' || app.id === '') return 'id must be a non-empty string.';
-  if (typeof app.name !== 'string' || app.name === '') return 'name must be a non-empty string.';
-  if (app.ownerId !== undefined && typeof app.ownerId !== 'string') return 'ownerId must be a string when present.';
-  if (app.metadata !== undefined && !isRecord(app.metadata)) return 'metadata must be an object when present.';
-  if (!Array.isArray(app.endpoints)) return 'endpoints must be a list.';
-
-  for (const [index, endpoint] of app.endpoints.entries()) {
+  for (const [index, endpoint] of api.endpoints.entries()) {
     const where = `endpoints[${index}]`;
     if (!isRecord(endpoint)) return `${where} must be an object.`;
     if (typeof endpoint.name !== 'string' || endpoint.name === '') return `${where} must have a non-empty name string.`;
@@ -296,9 +299,44 @@ function contextAppProblem(app: unknown): string | null {
   return null;
 }
 
-function validateContextApp(app: unknown, contextName: string, filePath: string): asserts app is ContextApp {
-  const problem = contextAppProblem(app);
-  if (problem) throw new Error(`Invalid context app for context "${contextName}" in ${filePath}: ${problem}`);
+function projectEntryProblem(entry: unknown): string | null {
+  if (!isRecord(entry)) return 'the entry must be an object.';
+  if (typeof entry.id !== 'string' || entry.id === '') return 'id must be a non-empty string.';
+  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
+  if (typeof entry.createdAt !== 'number' || !Number.isFinite(entry.createdAt)) return 'createdAt must be a number of epoch milliseconds.';
+  const scopeProblem = projectScopeProblem(entry.scope);
+  if (scopeProblem) return scopeProblem;
+  if (entry.parentId !== undefined && typeof entry.parentId !== 'string') return 'parentId must be a string when present.';
+  if (entry.branch !== undefined && typeof entry.branch !== 'string') return 'branch must be a string when present.';
+  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
+
+  const bindings = new Set<string>();
+  for (const [index, api] of entry.apis.entries()) {
+    const problem = projectApiProblem(api);
+    if (problem) return `apis[${index}] ${problem}`;
+    const { network, app } = api as ProjectApi;
+    const binding = `${network}/${app}`;
+    if (bindings.has(binding)) return `apis has more than one entry for database "${app}" on network "${network}".`;
+    bindings.add(binding);
+  }
+  return null;
+}
+
+function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
+  const problem = projectEntryProblem(entry);
+  if (problem) throw new Error(`Invalid project entry "${projectId}" in ${filePath}: ${problem}`);
+}
+
+function legacyProjectEntryProblem(entry: unknown): string | null {
+  if (!isRecord(entry)) return 'the entry must be an object.';
+  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
+  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
+  for (const [index, api] of entry.apis.entries()) {
+    if (!isRecord(api)) return `apis[${index}] must be an object.`;
+    if (typeof api.network !== 'string' || api.network === '') return `apis[${index}] must have a non-empty network string.`;
+    if (typeof api.app !== 'string' || api.app === '') return `apis[${index}] must have a non-empty app string.`;
+  }
+  return null;
 }
 
 const definedFields = (entry: ProjectEntryInput): Record<string, unknown> =>
@@ -353,7 +391,6 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     return locked(filePath, () => {
       const now = new Date().toISOString();
       const existing = readJson<Record<string, unknown> | null>(filePath, null);
-      const endpointChanged = existing !== null && existing.endpoint !== options.endpoint;
       // A context that exists keeps its creation time and any field a newer writer added.
       const context = {
         ...(existing ?? {}),
@@ -362,7 +399,6 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
         createdAt: (existing?.createdAt as string | undefined) ?? now,
         updatedAt: now,
       } as ContextConfig;
-      if (endpointChanged) delete context.apps;
       if (options.targets) context.targets = options.targets;
       else delete context.targets;
       writeJson(filePath, context);
@@ -370,92 +406,60 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     });
   }
 
-  function updateContextApps(
-    contextName: string,
-    missingMessage: string,
-    update: (apps: ContextApp[]) => ContextApp[]
-  ): ContextConfig {
-    const filePath = contextPath(contextName);
-    return locked(filePath, () => {
-      const context = loadContext(contextName);
-      if (!context) throw new Error(missingMessage);
-      const storedApps = Array.isArray(context.apps) ? context.apps : [];
-      const updated: ContextConfig = { ...context, apps: update(storedApps), updatedAt: new Date().toISOString() };
-      writeJson(filePath, updated);
-      return updated;
-    });
-  }
-
-  /** Add an app to a context, or replace the app with the same id. */
-  function upsertContextApp(contextName: string, app: ContextApp): ContextConfig {
-    validateContextApp(app, contextName, contextPath(contextName));
-    return updateContextApps(
-      contextName,
-      `No context named "${contextName}" is stored, so the app could not be added to it.`,
-      (stored) => {
-        const apps = [...stored];
-        const index = apps.findIndex((entry) => entry.id === app.id);
-        if (index === -1) apps.push(app);
-        else apps[index] = app;
-        return apps;
-      }
-    );
-  }
-
-  /** Drop an app from a context by its database id. */
-  function removeContextApp(contextName: string, id: string): ContextConfig {
-    return updateContextApps(
-      contextName,
-      `No context named "${contextName}" is stored, so no app could be removed from it.`,
-      (apps) => apps.filter((entry) => entry.id !== id)
-    );
-  }
-
-  function readProjectsStore(): Record<string, unknown> {
-    const stored = readJson<unknown>(projectsFile, {});
+  function readProjectsRoot(): Record<string, unknown> {
+    const stored = readJson<unknown>(projectsFile, { projects: [] });
     if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
+    if (!Object.hasOwn(stored, 'projects')) {
+      if (Object.keys(stored).length === 0) return { projects: [] };
+      throw new Error(
+        `The projects store in ${projectsFile} is in the old keyed-object form. ` +
+          'Read it with readLegacyProjects() and write the migrated entries back with replaceProjects().'
+      );
+    }
+    if (!Array.isArray(stored.projects)) throw new Error(`Invalid projects store in ${projectsFile}: projects must be a list.`);
     return stored;
   }
 
-  function loadProjects(): Record<string, ProjectEntry> {
-    const projects: Record<string, ProjectEntry> = Object.create(null);
-    for (const [key, entry] of Object.entries(readProjectsStore())) {
+  /** Valid entries only. An invalid entry is reported and skipped, never thrown. */
+  function loadProjects(): ProjectEntry[] {
+    const entries: ProjectEntry[] = [];
+    for (const [index, entry] of (readProjectsRoot().projects as unknown[]).entries()) {
       const problem = projectEntryProblem(entry);
       if (problem) {
-        console.warn(`Skipping invalid project entry "${key}" in ${projectsFile}: ${problem}`);
+        const label = isRecord(entry) && typeof entry.id === 'string' ? entry.id : `at index ${index}`;
+        console.warn(`Skipping invalid project entry "${label}" in ${projectsFile}: ${problem}`);
         continue;
       }
-      projects[key] = { ...(entry as ProjectEntry), id: key };
+      entries.push(entry as ProjectEntry);
     }
-    return projects;
-  }
-
-  function saveProjects(projects: Record<string, unknown>): void {
-    writeJson(projectsFile, keyedMap(projects));
+    return entries;
   }
 
   function listProjects(): ProjectEntry[] {
-    return Object.values(loadProjects());
+    return loadProjects();
   }
 
   function getProject(id: string): ProjectEntry | null {
     assertProjectId(id);
-    return ownValue(loadProjects(), id) ?? null;
+    return loadProjects().find((entry) => entry.id === id) ?? null;
   }
 
   function upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry {
     assertProjectId(id);
     return locked(projectsFile, () => {
-      const projects = readProjectsStore();
-      const existing = ownValue(projects, id);
+      const root = readProjectsRoot();
+      const entries = root.projects as unknown[];
+      const index = entries.findIndex((item) => isRecord(item) && item.id === id);
       const merged = {
-        ...(isRecord(existing) ? existing : {}),
+        ...(index === -1 ? {} : (entries[index] as Record<string, unknown>)),
         ...definedFields(entry),
         id,
       } as ProjectEntry;
+      if (merged.createdAt === undefined) merged.createdAt = Date.now();
       validateProjectEntry(merged, id, projectsFile);
-      projects[id] = merged;
-      saveProjects(projects);
+      if (index === -1) entries.push(merged);
+      else entries[index] = merged;
+      writeJson(projectsFile, { ...root, projects: entries });
       return merged;
     });
   }
@@ -463,12 +467,50 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
   function removeProject(id: string): boolean {
     assertProjectId(id);
     return locked(projectsFile, () => {
-      const projects = readProjectsStore();
-      if (!ownValue(projects, id)) return false;
-      delete projects[id];
-      saveProjects(projects);
+      const root = readProjectsRoot();
+      const entries = root.projects as unknown[];
+      const index = entries.findIndex((item) => isRecord(item) && item.id === id);
+      if (index === -1) return false;
+      entries.splice(index, 1);
+      writeJson(projectsFile, { ...root, projects: entries });
       return true;
     });
+  }
+
+  function replaceProjects(entries: ProjectEntry[]): ProjectEntry[] {
+    return locked(projectsFile, () => {
+      const ids = new Set<string>();
+      for (const [index, entry] of entries.entries()) {
+        const label = isRecord(entry) && typeof entry.id === 'string' && entry.id !== '' ? entry.id : `at index ${index}`;
+        const problem = projectEntryProblem(entry);
+        if (problem) throw new Error(`Invalid project entry "${label}" in ${projectsFile}: ${problem}`);
+        if (ids.has(entry.id)) throw new Error(`Invalid project entry "${entry.id}" in ${projectsFile}: the id appears more than once.`);
+        ids.add(entry.id);
+      }
+      const existing = readJson<unknown>(projectsFile, null);
+      const root = isRecord(existing) && Object.hasOwn(existing, 'projects') ? existing : {};
+      writeJson(projectsFile, { ...root, projects: entries });
+      return entries;
+    });
+  }
+
+  /** The pre-array store: one object keyed by project id, each entry holding database references. */
+  function readLegacyProjects(): LegacyProjectEntry[] | null {
+    const stored = readJson<unknown>(projectsFile, null);
+    if (stored === null) return null;
+    if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
+    if (Object.hasOwn(stored, 'projects')) return null;
+
+    const entries: LegacyProjectEntry[] = [];
+    for (const [key, value] of Object.entries(stored)) {
+      const problem = legacyProjectEntryProblem(value);
+      if (problem) {
+        console.warn(`Skipping invalid legacy project entry "${key}" in ${projectsFile}: ${problem}`);
+        continue;
+      }
+      entries.push({ ...(value as Record<string, unknown>), id: key } as LegacyProjectEntry);
+    }
+    return entries;
   }
 
   function listContexts(): ContextConfig[] {
@@ -661,12 +703,12 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     getCurrentContext,
     setCurrentContext,
     getTargetEndpoint,
-    upsertContextApp,
-    removeContextApp,
     listProjects,
     getProject,
     upsertProject,
     removeProject,
+    replaceProjects,
+    readLegacyProjects,
     setCredentials,
     getCredentials,
     removeCredentials,
