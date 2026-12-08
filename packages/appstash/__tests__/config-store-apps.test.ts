@@ -90,7 +90,7 @@ describe('context apps', () => {
     expect(fs.statSync(contextPath).mode & 0o777).toBe(0o600);
   });
 
-  it('keeps apps, createdAt, and unknown fields when the context is created again', () => {
+  it('keeps apps, createdAt, and unknown fields when the context is created again at the same endpoint', () => {
     const store = createStore();
     const first = store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
     store.upsertContextApp('localnet', APP);
@@ -99,11 +99,74 @@ describe('context apps', () => {
     onDisk.someFutureField = { kept: true };
     fs.writeFileSync(contextPath, JSON.stringify(onDisk));
 
-    const again = store.createContext('localnet', { endpoint: 'http://api2.localhost/graphql' });
+    const again = store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
 
-    expect(again.endpoint).toBe('http://api2.localhost/graphql');
+    expect(again.endpoint).toBe('http://api.localhost/graphql');
     expect(again.createdAt).toBe(first.createdAt);
     expect(again.apps).toEqual([APP]);
     expect((again as unknown as Record<string, unknown>).someFutureField).toEqual({ kept: true });
+  });
+
+  it('drops apps when the context is created again at a different endpoint', () => {
+    const store = createStore();
+    store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
+    store.upsertContextApp('localnet', APP);
+
+    const again = store.createContext('localnet', { endpoint: 'http://api2.localhost/graphql' });
+
+    expect(again.endpoint).toBe('http://api2.localhost/graphql');
+    expect(again.apps).toBeUndefined();
+    expect(store.loadContext('localnet')?.apps).toBeUndefined();
+  });
+
+  it('rejects an app without the required shape', () => {
+    const store = createStore();
+    store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
+
+    expect(() => store.upsertContextApp('localnet', { id: APP.id } as ContextApp)).toThrow(
+      /Invalid context app for context "localnet".*name must be a non-empty string/
+    );
+    expect(() => store.upsertContextApp('localnet', { ...APP, endpoints: undefined } as unknown as ContextApp)).toThrow(
+      /endpoints must be a list/
+    );
+    expect(store.loadContext('localnet')?.apps).toBeUndefined();
+  });
+
+  it('rejects malformed app endpoints on write', () => {
+    const store = createStore();
+    store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
+
+    expect(() =>
+      store.upsertContextApp('localnet', {
+        ...APP,
+        endpoints: [{ name: 'app', url: '' }],
+      })
+    ).toThrow(/endpoints\[0\] must have a non-empty url string/);
+    expect(store.loadContext('localnet')?.apps).toBeUndefined();
+  });
+
+  it('treats a non-list apps value as empty when removing an app', () => {
+    const store = createStore();
+    store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
+    const onDisk = JSON.parse(fs.readFileSync(contextPath, 'utf8'));
+    onDisk.apps = { [APP.id]: APP };
+    fs.writeFileSync(contextPath, JSON.stringify(onDisk));
+
+    const updated = store.removeContextApp('localnet', APP.id);
+
+    expect(updated.apps).toEqual([]);
+    expect(store.loadContext('localnet')?.apps).toEqual([]);
+  });
+
+  it('treats a non-list apps value as empty when upserting an app', () => {
+    const store = createStore();
+    store.createContext('localnet', { endpoint: 'http://api.localhost/graphql' });
+    const onDisk = JSON.parse(fs.readFileSync(contextPath, 'utf8'));
+    onDisk.apps = { [APP.id]: APP };
+    fs.writeFileSync(contextPath, JSON.stringify(onDisk));
+
+    const updated = store.upsertContextApp('localnet', APP);
+
+    expect(updated.apps).toEqual([APP]);
   });
 });

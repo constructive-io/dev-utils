@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { appstash, DIRECTORY_MODE, resolve } from './index';
+import { sleepSync } from './storage-utils';
 
 export interface ContextTargetEndpoint {
   endpoint: string;
@@ -179,6 +180,51 @@ function writeJson(filePath: string, data: unknown): void {
   }
 }
 
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 10_000;
+
+/** Hold one file while it is read and written again, so two writers lose nothing. */
+function locked<T>(filePath: string, fn: () => T): T {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: DIRECTORY_MODE });
+  const lock = `${filePath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: DIRECTORY_MODE });
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throw new Error(`the folder for ${filePath} is not there`);
+      if (code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        stale = Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
+      } catch {
+        continue;
+      }
+      if (stale) {
+        try {
+          fs.rmdirSync(lock);
+          continue;
+        } catch {
+          // cannot be removed: wait like any other held lock, up to the deadline
+        }
+      }
+      if (Date.now() > deadline) throw new Error(`${filePath} is locked by another writer (${lock}); remove it if no writer is running`);
+      sleepSync(20);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.rmdirSync(lock);
+    } catch {
+      // already gone
+    }
+  }
+}
+
 // `\` separates paths on Windows; NUL ends a path in the system calls.
 const PATH_CHARACTERS = ['/', '\\', '\0'];
 
@@ -205,22 +251,54 @@ function assertProjectId(id: string): void {
   if (typeof id !== 'string' || id === '') throw new Error('A project id must be a non-empty string.');
 }
 
-function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
-  const base = `Invalid project entry "${projectId}" in ${filePath}`;
-  if (!isRecord(entry)) throw new Error(`${base}: the entry must be an object.`);
-  if (typeof entry.id !== 'string' || entry.id === '') throw new Error(`${base}: id must be a non-empty string.`);
-  if (typeof entry.name !== 'string' || entry.name === '') throw new Error(`${base}: name must be a non-empty string.`);
-  if (!Array.isArray(entry.apis)) throw new Error(`${base}: apis must be a list.`);
+function projectEntryProblem(entry: unknown): string | null {
+  if (!isRecord(entry)) return 'the entry must be an object.';
+  if (typeof entry.id !== 'string' || entry.id === '') return 'id must be a non-empty string.';
+  if (typeof entry.name !== 'string' || entry.name === '') return 'name must be a non-empty string.';
+  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
 
   const networks = new Set<string>();
   for (const [index, api] of entry.apis.entries()) {
-    const where = `${base}: apis[${index}]`;
-    if (!isRecord(api)) throw new Error(`${where} must be an object.`);
-    if (typeof api.network !== 'string' || api.network === '') throw new Error(`${where} must have a non-empty network string.`);
-    if (typeof api.app !== 'string' || api.app === '') throw new Error(`${where} must have a non-empty app string.`);
-    if (networks.has(api.network)) throw new Error(`${base}: apis has more than one entry for network "${api.network}".`);
+    const where = `apis[${index}]`;
+    if (!isRecord(api)) return `${where} must be an object.`;
+    if (typeof api.network !== 'string' || api.network === '') return `${where} must have a non-empty network string.`;
+    if (typeof api.app !== 'string' || api.app === '') return `${where} must have a non-empty app string.`;
+    if (networks.has(api.network)) return `apis has more than one entry for network "${api.network}".`;
     networks.add(api.network);
   }
+  return null;
+}
+
+function validateProjectEntry(entry: unknown, projectId: string, filePath: string): asserts entry is ProjectEntry {
+  const problem = projectEntryProblem(entry);
+  if (problem) throw new Error(`Invalid project entry "${projectId}" in ${filePath}: ${problem}`);
+}
+
+function contextAppProblem(app: unknown): string | null {
+  if (!isRecord(app)) return 'the app must be an object.';
+  if (typeof app.id !== 'string' || app.id === '') return 'id must be a non-empty string.';
+  if (typeof app.name !== 'string' || app.name === '') return 'name must be a non-empty string.';
+  if (app.ownerId !== undefined && typeof app.ownerId !== 'string') return 'ownerId must be a string when present.';
+  if (app.metadata !== undefined && !isRecord(app.metadata)) return 'metadata must be an object when present.';
+  if (!Array.isArray(app.endpoints)) return 'endpoints must be a list.';
+
+  for (const [index, endpoint] of app.endpoints.entries()) {
+    const where = `endpoints[${index}]`;
+    if (!isRecord(endpoint)) return `${where} must be an object.`;
+    if (typeof endpoint.name !== 'string' || endpoint.name === '') return `${where} must have a non-empty name string.`;
+    if (typeof endpoint.url !== 'string' || endpoint.url === '') return `${where} must have a non-empty url string.`;
+    if (endpoint.kind !== undefined && typeof endpoint.kind !== 'string') return `${where} kind must be a string when present.`;
+    if (endpoint.tags !== undefined && (!Array.isArray(endpoint.tags) || endpoint.tags.some((tag) => typeof tag !== 'string'))) {
+      return `${where} tags must be a list of strings when present.`;
+    }
+    if (endpoint.metadata !== undefined && !isRecord(endpoint.metadata)) return `${where} metadata must be an object when present.`;
+  }
+  return null;
+}
+
+function validateContextApp(app: unknown, contextName: string, filePath: string): asserts app is ContextApp {
+  const problem = contextAppProblem(app);
+  if (problem) throw new Error(`Invalid context app for context "${contextName}" in ${filePath}: ${problem}`);
 }
 
 const definedFields = (entry: ProjectEntryInput): Record<string, unknown> =>
@@ -271,21 +349,25 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
   }
 
   function createContext(name: string, options: { endpoint: string; targets?: Record<string, ContextTargetEndpoint> }): ContextConfig {
-    const now = new Date().toISOString();
     const filePath = contextPath(name);
-    const existing = readJson<Record<string, unknown> | null>(filePath, null);
-    // A context that exists keeps its apps, its creation time, and any field a newer writer added.
-    const context = {
-      ...(existing ?? {}),
-      name,
-      endpoint: options.endpoint,
-      createdAt: (existing?.createdAt as string | undefined) ?? now,
-      updatedAt: now,
-    } as ContextConfig;
-    if (options.targets) context.targets = options.targets;
-    else delete context.targets;
-    writeJson(filePath, context);
-    return context;
+    return locked(filePath, () => {
+      const now = new Date().toISOString();
+      const existing = readJson<Record<string, unknown> | null>(filePath, null);
+      const endpointChanged = existing !== null && existing.endpoint !== options.endpoint;
+      // A context that exists keeps its creation time and any field a newer writer added.
+      const context = {
+        ...(existing ?? {}),
+        name,
+        endpoint: options.endpoint,
+        createdAt: (existing?.createdAt as string | undefined) ?? now,
+        updatedAt: now,
+      } as ContextConfig;
+      if (endpointChanged) delete context.apps;
+      if (options.targets) context.targets = options.targets;
+      else delete context.targets;
+      writeJson(filePath, context);
+      return context;
+    });
   }
 
   function updateContextApps(
@@ -293,20 +375,25 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     missingMessage: string,
     update: (apps: ContextApp[]) => ContextApp[]
   ): ContextConfig {
-    const context = loadContext(contextName);
-    if (!context) throw new Error(missingMessage);
-    const updated: ContextConfig = { ...context, apps: update(context.apps ?? []), updatedAt: new Date().toISOString() };
-    writeJson(contextPath(contextName), updated);
-    return updated;
+    const filePath = contextPath(contextName);
+    return locked(filePath, () => {
+      const context = loadContext(contextName);
+      if (!context) throw new Error(missingMessage);
+      const storedApps = Array.isArray(context.apps) ? context.apps : [];
+      const updated: ContextConfig = { ...context, apps: update(storedApps), updatedAt: new Date().toISOString() };
+      writeJson(filePath, updated);
+      return updated;
+    });
   }
 
   /** Add an app to a context, or replace the app with the same id. */
   function upsertContextApp(contextName: string, app: ContextApp): ContextConfig {
+    validateContextApp(app, contextName, contextPath(contextName));
     return updateContextApps(
       contextName,
       `No context named "${contextName}" is stored, so the app could not be added to it.`,
       (stored) => {
-        const apps = Array.isArray(stored) ? [...stored] : [];
+        const apps = [...stored];
         const index = apps.findIndex((entry) => entry.id === app.id);
         if (index === -1) apps.push(app);
         else apps[index] = app;
@@ -324,18 +411,26 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     );
   }
 
-  function loadProjects(): Record<string, ProjectEntry> {
+  function readProjectsStore(): Record<string, unknown> {
     const stored = readJson<unknown>(projectsFile, {});
     if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
+    return stored;
+  }
+
+  function loadProjects(): Record<string, ProjectEntry> {
     const projects: Record<string, ProjectEntry> = Object.create(null);
-    for (const [key, entry] of Object.entries(stored)) {
-      validateProjectEntry(entry, key, projectsFile);
-      projects[key] = { ...entry, id: key };
+    for (const [key, entry] of Object.entries(readProjectsStore())) {
+      const problem = projectEntryProblem(entry);
+      if (problem) {
+        console.warn(`Skipping invalid project entry "${key}" in ${projectsFile}: ${problem}`);
+        continue;
+      }
+      projects[key] = { ...(entry as ProjectEntry), id: key };
     }
     return projects;
   }
 
-  function saveProjects(projects: Record<string, ProjectEntry>): void {
+  function saveProjects(projects: Record<string, unknown>): void {
     writeJson(projectsFile, keyedMap(projects));
   }
 
@@ -350,25 +445,30 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
 
   function upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry {
     assertProjectId(id);
-    const projects = loadProjects();
-    const merged = {
-      ...(ownValue(projects, id) ?? {}),
-      ...definedFields(entry),
-      id,
-    } as ProjectEntry;
-    validateProjectEntry(merged, id, projectsFile);
-    projects[id] = merged;
-    saveProjects(projects);
-    return merged;
+    return locked(projectsFile, () => {
+      const projects = readProjectsStore();
+      const existing = ownValue(projects, id);
+      const merged = {
+        ...(isRecord(existing) ? existing : {}),
+        ...definedFields(entry),
+        id,
+      } as ProjectEntry;
+      validateProjectEntry(merged, id, projectsFile);
+      projects[id] = merged;
+      saveProjects(projects);
+      return merged;
+    });
   }
 
   function removeProject(id: string): boolean {
     assertProjectId(id);
-    const projects = loadProjects();
-    if (!ownValue(projects, id)) return false;
-    delete projects[id];
-    saveProjects(projects);
-    return true;
+    return locked(projectsFile, () => {
+      const projects = readProjectsStore();
+      if (!ownValue(projects, id)) return false;
+      delete projects[id];
+      saveProjects(projects);
+      return true;
+    });
   }
 
   function listContexts(): ContextConfig[] {
