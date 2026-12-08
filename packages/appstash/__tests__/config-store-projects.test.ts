@@ -161,6 +161,26 @@ describe('project entries', () => {
     expect(store.getProject(child.id)?.branch).toBe('feature-login');
   });
 
+  it('stores the project folder path as a core field', () => {
+    const store = createStore();
+    const entry = { ...PROJECT, cwd: '/Users/luca/constructive/airpage' };
+
+    store.upsertProject(entry.id, entry);
+
+    expect(store.getProject(entry.id)?.cwd).toBe('/Users/luca/constructive/airpage');
+  });
+
+  it('rejects a folder path that is empty or not a string', () => {
+    const store = createStore();
+
+    expect(() => store.upsertProject(PROJECT.id, { ...PROJECT, cwd: '' })).toThrow(
+      /cwd must be a non-empty string when present/
+    );
+    expect(() => store.upsertProject(PROJECT.id, { ...PROJECT, cwd: 42 as unknown as string })).toThrow(
+      /cwd must be a non-empty string when present/
+    );
+  });
+
   it('rejects a new entry without a name', () => {
     const store = createStore();
 

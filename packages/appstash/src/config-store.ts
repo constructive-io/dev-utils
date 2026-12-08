@@ -49,6 +49,8 @@ export interface ProjectEntry {
   /** Epoch milliseconds. */
   createdAt: number;
   scope: ProjectScope;
+  /** The project folder path, machine-local. Core, because every tool that binds a folder writes it. */
+  cwd?: string;
   /** Parent project of a worktree entry. */
   parentId?: string;
   /** Branch a worktree entry was made for. */
@@ -308,6 +310,7 @@ function projectEntryProblem(entry: unknown): string | null {
   if (scopeProblem) return scopeProblem;
   if (entry.parentId !== undefined && typeof entry.parentId !== 'string') return 'parentId must be a string when present.';
   if (entry.branch !== undefined && typeof entry.branch !== 'string') return 'branch must be a string when present.';
+  if (entry.cwd !== undefined && (typeof entry.cwd !== 'string' || entry.cwd === '')) return 'cwd must be a non-empty string when present.';
   if (!Array.isArray(entry.apis)) return 'apis must be a list.';
 
   const bindings = new Set<string>();
