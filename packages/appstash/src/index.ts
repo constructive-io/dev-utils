@@ -182,3 +182,51 @@ export type {
   SecretCodec,
 } from './config-store';
 export { assertContextName, createConfigStore } from './config-store';
+export type { CacheDirs, CacheEntry, CacheKindReport, CachePolicy, PruneOptions, PruneReport } from './prune';
+export { assertKindName, CACHE_RECENT_MS, cacheEntryKept, measureCacheKind, prune, SPACES_FOLDER } from './prune';
+export type { Scratch, ScratchDirs, ScratchLeftover, ScratchOptions, ScratchState, SweepOptions, SweepResult } from './scratch';
+export {
+  KEPT_MARKER,
+  scratch,
+  SCRATCH_GRACE_MS,
+  SCRATCH_NAME,
+  SCRATCH_SWEEP_EVERY_MS,
+  scratchRoot,
+  scratchWhat,
+  surveyScratch,
+  sweep,
+  sweepNowAndThen,
+  SWEPT_STAMP,
+  withScratch,
+} from './scratch';
+export type {
+  PruneSpacesOptions,
+  SpaceDirs,
+  SpaceInfo,
+  SpaceMadeBy,
+  SpaceOptions,
+  SpaceRecord,
+  SpacesReport,
+} from './spaces';
+export {
+  adoptSpace,
+  detectMadeBy,
+  getSpace,
+  keepSpace,
+  listSpaces,
+  pruneSpaces,
+  recordMade,
+  space,
+  SPACE_FOLDER_NAME,
+  SPACE_RECENT_MS,
+  SPACE_RECORD,
+  SPACE_REMAKE_LIMIT,
+  SPACE_VERSION,
+  spaceSlug,
+  spacesRoot,
+  touchSpace,
+  unkeepSpace,
+} from './spaces';
+export { alive, formatBytes, formatDuration, sizeOf } from './storage-utils';
+export type { TidyDirs, TidyOptions, TidyReport } from './tidy';
+export { formatTidy, tidy } from './tidy';

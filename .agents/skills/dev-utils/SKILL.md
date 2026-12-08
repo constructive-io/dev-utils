@@ -40,7 +40,7 @@ See [readme-formatting.md](./references/readme-formatting.md) for formatting rul
 |-----------|-------|--------------|
 | [inquirerer-cli.md](./references/inquirerer-cli.md) | inquirerer CLI framework | Building interactive CLI tools |
 | [inquirerer-cli-building.md](./references/inquirerer-cli-building.md) | CLI building patterns | Command structure, argument parsing |
-| [inquirerer-appstash.md](./references/inquirerer-appstash.md) | appStash state management | Persisting CLI state between runs |
+| [inquirerer-appstash.md](./references/inquirerer-appstash.md) | appStash state and storage lifecycle | Persisting CLI state between runs; temp folders, capped caches, spaces, tidy |
 | [inquirerer-yanse.md](./references/inquirerer-yanse.md) | yanse terminal colors | Colored output, styling |
 | [inquirerer-anti-patterns.md](./references/inquirerer-anti-patterns.md) | Anti-patterns to avoid | Common mistakes in CLI building |
 
