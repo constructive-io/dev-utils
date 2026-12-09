@@ -47,6 +47,19 @@ afterAll(() => {
   for (const server of openServers) server.close();
 });
 
+/** What `outcome` settled to, or "still pending after 2 s"; the timer ends with the race, so it holds no test run open. */
+async function within2s(outcome: Promise<string>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve('still pending after 2 s'), 2000);
+  });
+  try {
+    return await Promise.race([outcome, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe('isLocalhostSubdomain', () => {
   it('returns true for *.localhost', () => {
     expect(isLocalhostSubdomain('auth.localhost')).toBe(true);
@@ -171,5 +184,62 @@ describe('fetch with *.localhost (loopback option)', () => {
     expect(res.ok).toBe(true);
     const json = await res.json();
     expect(json.host).toBe(`api.localhost:${port}`);
+  });
+});
+
+describe('fetch with *.localhost, an answer cut short', () => {
+  it('rejects when the connection closes before the whole answer arrived', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+      res.write('{"data":');
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+
+    const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
+    const outcome = await within2s(answer.then(() => 'resolved', () => 'rejected'));
+
+    expect(outcome).toBe('rejected');
+  });
+});
+
+describe('fetch with *.localhost, an answer with no body', () => {
+  it.each([204, 205, 304])('resolves a %i answer with no body', async (status) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(status);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+
+    const answer = createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}' });
+    const outcome = await within2s(answer.then(async (res) => `${res.status} ${await res.text()}`.trim(), (err: Error) => `rejected: ${err.message}`));
+
+    expect(outcome).toBe(String(status));
+  });
+});
+
+describe('fetch with *.localhost, a signal that has already aborted', () => {
+  it('rejects at once and sends nothing', async () => {
+    let received = 0;
+    const server = http.createServer((_req, res) => {
+      received += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    openServers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const controller = new AbortController();
+    controller.abort();
+
+    const outcome = await within2s(
+      createFetch()(`http://api.localhost:${port}/graphql`, { method: 'POST', body: '{}', signal: controller.signal }).then(() => 'resolved', () => 'rejected'),
+    );
+
+    expect({ outcome, received }).toEqual({ outcome: 'rejected', received: 0 });
   });
 });

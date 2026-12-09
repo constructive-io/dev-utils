@@ -2,6 +2,9 @@ import type { CreateFetchOptions, FetchFunction, LoopbackAddress } from './types
 
 const DEFAULT_LOOPBACK: LoopbackAddress = '127.0.0.1';
 
+// The Response constructor throws for a body with one of these statuses.
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
 /**
  * Returns true for *.localhost subdomains (e.g. auth.localhost)
  * but not for bare "localhost".
@@ -50,6 +53,12 @@ function buildNodeFetch(
     const connectHost = loopback === false ? 'localhost' : loopback;
 
     return new Promise((resolve, reject) => {
+      // An abort listener never fires for a signal that has already aborted.
+      if (init?.signal?.aborted) {
+        reject(new Error('The operation was aborted'));
+        return;
+      }
+
       const headers: Record<string, string> = {
         Host: originalHost,
       };
@@ -79,10 +88,11 @@ function buildNodeFetch(
       }, (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('error', reject);
         res.on('end', () => {
-          const body = Buffer.concat(chunks);
-          resolve(new Response(body, {
-            status: res.statusCode ?? 0,
+          const status = res.statusCode ?? 0;
+          resolve(new Response(NULL_BODY_STATUSES.has(status) ? null : Buffer.concat(chunks), {
+            status,
             statusText: res.statusMessage ?? '',
             headers: res.headers as Record<string, string>,
           }));
