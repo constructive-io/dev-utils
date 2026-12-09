@@ -3,6 +3,19 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [0.11.0](https://github.com/constructive-io/dev-utils/compare/appstash@0.10.0...appstash@0.11.0) (2026-12-09)
+
+### Bug Fixes
+
+- **appstash:** address review: harden project and context stores ([3eef44c](https://github.com/constructive-io/dev-utils/commit/3eef44c909cbb1ae0d873ae22e0ca551af4a0495))
+
+### Features
+
+- **appstash:** list each app on a network in its context ([866b9c8](https://github.com/constructive-io/dev-utils/commit/866b9c80d912c8ea89f0b7c869478ef8da9f3833))
+- **appstash:** one project store with embedded apis ([877b4c1](https://github.com/constructive-io/dev-utils/commit/877b4c1645ae9bb313e231da0100c59b3c7bf737))
+- **appstash:** store project entries in shared config ([a409b06](https://github.com/constructive-io/dev-utils/commit/a409b06467a55702be01dfd87925c4f04225a4b6))
+- **appstash:** store the project folder as a core field ([025040c](https://github.com/constructive-io/dev-utils/commit/025040ca51f19fb7c1d157587bbdee31d453b437))
+
 # [0.10.0](https://github.com/constructive-io/dev-utils/compare/appstash@0.9.0...appstash@0.10.0) (2026-12-05)
 
 ### Bug Fixes

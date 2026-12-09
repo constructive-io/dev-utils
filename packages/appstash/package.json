@@ -1,6 +1,6 @@
 {
   "name": "appstash",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "author": "Constructive <developers@constructive.io>",
   "description": "Simple, clean application directory resolution, with temp folders, cache caps and workspaces that clean up after themselves",
   "main": "index.js",
