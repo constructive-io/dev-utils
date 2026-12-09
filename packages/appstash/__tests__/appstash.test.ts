@@ -73,6 +73,51 @@ describe('appstash', () => {
     });
   });
 
+  describe('directory creation fallback', () => {
+    const xdgKeys = ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'] as const;
+    let xdgHome: string;
+    let tmpRoot: string;
+    let blocker: string;
+    let previousXdg: Array<[string, string | undefined]>;
+
+    beforeEach(() => {
+      xdgHome = path.join(tempBase, 'xdg');
+      tmpRoot = path.join(tempBase, 'tmp');
+      blocker = path.join(tempBase, 'blocker');
+      fs.writeFileSync(blocker, 'not a directory');
+      previousXdg = xdgKeys.map((key) => [key, process.env[key]]);
+      process.env.XDG_CONFIG_HOME = path.join(xdgHome, 'config');
+      process.env.XDG_CACHE_HOME = path.join(xdgHome, 'cache');
+      process.env.XDG_DATA_HOME = path.join(xdgHome, 'data');
+      process.env.XDG_STATE_HOME = path.join(xdgHome, 'state');
+    });
+
+    afterEach(() => {
+      for (const [key, value] of previousXdg) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    it('uses the XDG directories when the primary base cannot be created', () => {
+      const dirs = appstash('pgpm', { baseDir: blocker, ensure: true, tmpRoot });
+
+      expect(dirs.config).toBe(path.join(xdgHome, 'config', 'pgpm'));
+      expect(dirs.usedFallback).toBe(true);
+      expect(fs.existsSync(dirs.config)).toBe(true);
+    });
+
+    it('uses tmp when neither the primary base nor the XDG directories can be created', () => {
+      for (const key of xdgKeys) process.env[key] = path.join(blocker, key);
+
+      const dirs = appstash('pgpm', { baseDir: blocker, ensure: true, tmpRoot });
+
+      expect(dirs.root).toBe(path.join(tmpRoot, 'pgpm'));
+      expect(dirs.usedFallback).toBe(true);
+      expect(fs.existsSync(dirs.config)).toBe(true);
+    });
+  });
+
   describe('ensure function', () => {
     it('should create directories that do not exist', () => {
       const dirs = appstash('pgpm', { baseDir: tempBase });

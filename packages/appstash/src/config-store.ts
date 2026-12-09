@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { appstash, DIRECTORY_MODE, resolve } from './index';
+import { sleepSync } from './storage-utils';
 
 export interface ContextTargetEndpoint {
   endpoint: string;
@@ -14,6 +15,49 @@ export interface ContextConfig {
   createdAt: string;
   updatedAt: string;
 }
+
+/** One endpoint family of an embedded database, e.g. its data plane and its auth plane. */
+export interface ProjectApiEndpoint {
+  name: string;
+  kind?: string;
+  url: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/** One database that a project uses, with the cached endpoints of that database. */
+export interface ProjectApi {
+  network: string;
+  app: string;
+  name: string;
+  endpoints: ProjectApiEndpoint[];
+}
+
+/** The account that owns a project and the network it signs in to. */
+export interface ProjectScope {
+  userId: string;
+  network: string;
+}
+
+/** A project entry in the shared store. Unknown top-level fields belong to their owning app. */
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  /** Epoch milliseconds. */
+  createdAt: number;
+  scope: ProjectScope;
+  /** The project folder path, machine-local. Core, because every tool that binds a folder writes it. */
+  cwd?: string;
+  /** Parent project of a worktree entry. */
+  parentId?: string;
+  /** Branch a worktree entry was made for. */
+  branch?: string;
+  apis: ProjectApi[];
+  [key: string]: unknown;
+}
+
+/** Shared fields to write into a project entry. Fields absent from the input stay unchanged. */
+export type ProjectEntryInput = Partial<ProjectEntry>;
 
 export interface ContextCredentials {
   token: string;
@@ -30,12 +74,7 @@ export interface ContextCredentials {
   signedInAt?: number;
 }
 
-/**
- * At-rest transform for the secret-bearing fields of stored credentials
- * (`token`, `refreshToken`, `apiKey`). Hosts with a keychain supply one — e.g.
- * Electron `safeStorage` — so the same on-disk layout can be encrypted without
- * the store knowing how. `decode` receives exactly what `encode` produced.
- */
+/** At-rest transform for the secret fields of stored credentials (`token`, `refreshToken`, `apiKey`). */
 export interface SecretCodec {
   /** Recorded on disk, so a file written by a different codec is detected. */
   name: string;
@@ -60,10 +99,9 @@ export interface ConfigStoreOptions {
   baseDir?: string;
   /**
    * Directory identity to store under, when it differs from the tool name.
-   * Several CLIs that are one product — a generated SDK CLI, an agent CLI, a
-   * desktop app — pass the same `stashName`, so signing in through one signs
-   * you in everywhere, while `toolName` still drives env-var prefixes and the
-   * commands named in error messages. Defaults to `toolName`.
+   * Several CLIs that are one product pass the same `stashName`, so signing in
+   * through one signs you in everywhere, while `toolName` still drives env-var
+   * prefixes and the commands named in error messages. Defaults to `toolName`.
    */
   stashName?: string;
   /** At-rest transform for secret fields. Defaults to plaintext. */
@@ -87,6 +125,11 @@ export interface ConfigStore {
   setCurrentContext(name: string): boolean;
   getTargetEndpoint(targetName: string, contextName?: string): string | null;
 
+  listProjects(): ProjectEntry[];
+  getProject(id: string): ProjectEntry | null;
+  upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry;
+  removeProject(id: string): boolean;
+
   setCredentials(contextName: string, creds: ContextCredentials): void;
   getCredentials(contextName: string): ContextCredentials | null;
   removeCredentials(contextName: string): boolean;
@@ -102,18 +145,15 @@ export interface ConfigStore {
 
 /**
  * Read stored JSON, or `fallback` when the file does not exist. A file that
- * exists but does not parse is a real problem — a half-written credential file,
- * a hand-edit gone wrong — so it throws with the path instead of quietly
- * resetting the caller's configuration.
+ * exists but does not parse throws with the path instead of quietly resetting
+ * the caller's configuration.
  */
 function readJson<T>(filePath: string, fallback: T): T {
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return JSON.parse(JSON.stringify(fallback));
-    }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
     throw err;
   }
   try {
@@ -123,18 +163,13 @@ function readJson<T>(filePath: string, fallback: T): T {
   }
 }
 
-/**
- * Write JSON atomically: a temp file in the destination directory, then
- * `rename`. A crash or a concurrent reader mid-write can never observe a
- * truncated file. `mode` is applied to the temp file before the rename so the
- * contents are never briefly world-readable.
- */
-function writeJson(filePath: string, data: unknown, mode = 0o600): void {
+/** Write JSON atomically, with mode 0600 before the rename. */
+function writeJson(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: DIRECTORY_MODE });
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.tmp`);
   try {
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode });
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try {
@@ -146,19 +181,61 @@ function writeJson(filePath: string, data: unknown, mode = 0o600): void {
   }
 }
 
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 10_000;
+
+/** Hold one file while it is read and written again, so two writers lose nothing. */
+function locked<T>(filePath: string, fn: () => T): T {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: DIRECTORY_MODE });
+  const lock = `${filePath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: DIRECTORY_MODE });
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throw new Error(`the folder for ${filePath} is not there`);
+      if (code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        stale = Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
+      } catch {
+        continue;
+      }
+      if (stale) {
+        try {
+          fs.rmdirSync(lock);
+          continue;
+        } catch {
+          // cannot be removed: wait like any other held lock, up to the deadline
+        }
+      }
+      if (Date.now() > deadline) throw new Error(`${filePath} is locked by another writer (${lock}); remove it if no writer is running`);
+      sleepSync(20);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.rmdirSync(lock);
+    } catch {
+      // already gone
+    }
+  }
+}
+
 // `\` separates paths on Windows; NUL ends a path in the system calls.
 const PATH_CHARACTERS = ['/', '\\', '\0'];
 
-/**
- * Throws when `name` could reach a file outside the store's directory, because a context name becomes part of a
- * file path. Any other name is the caller's choice.
- */
+/** Throw when `name` could reach a file outside the store's directory. */
 export function assertContextName(name: string): void {
   if (typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !PATH_CHARACTERS.some((c) => name.includes(c))) return;
   const shown = typeof name === 'string' && name.length > 100 ? `${name.slice(0, 100)}...` : name;
   throw new Error(
     `${JSON.stringify(shown)} is not a valid context name, because a context name becomes a file name in the store. ` +
-    'Use a name that is not empty, is not "." or "..", and has no "/", "\\" or NUL character.'
+      'Use a name that is not empty, is not "." or "..", and has no "/", "\\" or NUL character.'
   );
 }
 
@@ -168,11 +245,84 @@ const ownValue = <T>(map: Record<string, T>, key: string): T | undefined =>
 /** A map the store writes by a caller's key; with no prototype, a key such as `__proto__` is a plain entry. */
 const keyedMap = <T>(entries: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), entries);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+/** How an entry is named in a message: its id, or its position when the id is unusable. */
+const entryLabel = (entry: unknown, index: number): string =>
+  isRecord(entry) && isNonEmptyString(entry.id) ? entry.id : `at index ${index}`;
+
+function assertProjectId(id: string): void {
+  if (!isNonEmptyString(id)) throw new Error('A project id must be a non-empty string.');
+}
+
+function projectScopeProblem(scope: unknown): string | null {
+  if (!isRecord(scope)) return 'scope must be an object.';
+  if (!isNonEmptyString(scope.userId)) return 'scope.userId must be a non-empty string.';
+  if (!isNonEmptyString(scope.network)) return 'scope.network must be a non-empty string.';
+  return null;
+}
+
+function projectApiProblem(api: unknown): string | null {
+  if (!isRecord(api)) return 'must be an object.';
+  if (!isNonEmptyString(api.network)) return 'must have a non-empty network string.';
+  if (!isNonEmptyString(api.app)) return 'must have a non-empty app string.';
+  if (!isNonEmptyString(api.name)) return 'must have a non-empty name string.';
+  if (!Array.isArray(api.endpoints)) return 'must have an endpoints list.';
+
+  for (const [index, endpoint] of api.endpoints.entries()) {
+    const where = `endpoints[${index}]`;
+    if (!isRecord(endpoint)) return `${where} must be an object.`;
+    if (!isNonEmptyString(endpoint.name)) return `${where} must have a non-empty name string.`;
+    if (!isNonEmptyString(endpoint.url)) return `${where} must have a non-empty url string.`;
+    if (endpoint.kind !== undefined && typeof endpoint.kind !== 'string') return `${where} kind must be a string when present.`;
+    if (endpoint.tags !== undefined && (!Array.isArray(endpoint.tags) || endpoint.tags.some((tag) => typeof tag !== 'string'))) {
+      return `${where} tags must be a list of strings when present.`;
+    }
+    if (endpoint.metadata !== undefined && !isRecord(endpoint.metadata)) return `${where} metadata must be an object when present.`;
+  }
+  return null;
+}
+
+function projectEntryProblem(entry: unknown): string | null {
+  if (!isRecord(entry)) return 'the entry must be an object.';
+  if (!isNonEmptyString(entry.id)) return 'id must be a non-empty string.';
+  if (!isNonEmptyString(entry.name)) return 'name must be a non-empty string.';
+  if (typeof entry.createdAt !== 'number' || !Number.isFinite(entry.createdAt)) return 'createdAt must be a number of epoch milliseconds.';
+  const scopeProblem = projectScopeProblem(entry.scope);
+  if (scopeProblem) return scopeProblem;
+  if (entry.parentId !== undefined && typeof entry.parentId !== 'string') return 'parentId must be a string when present.';
+  if (entry.branch !== undefined && typeof entry.branch !== 'string') return 'branch must be a string when present.';
+  if (entry.cwd !== undefined && !isNonEmptyString(entry.cwd)) return 'cwd must be a non-empty string when present.';
+  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
+
+  const bindings = new Set<string>();
+  for (const [index, api] of entry.apis.entries()) {
+    const problem = projectApiProblem(api);
+    if (problem) return `apis[${index}] ${problem}`;
+    const { network, app } = api as ProjectApi;
+    const binding = `${network}/${app}`;
+    if (bindings.has(binding)) return `apis has more than one entry for database "${app}" on network "${network}".`;
+    bindings.add(binding);
+  }
+  return null;
+}
+
+function validateProjectEntry(entry: unknown, label: string, filePath: string): asserts entry is ProjectEntry {
+  const problem = projectEntryProblem(entry);
+  if (problem) throw new Error(`Invalid project entry "${label}" in ${filePath}: ${problem}`);
+}
+
+const definedFields = (entry: ProjectEntryInput): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
+
 export function createConfigStore(toolName: string, options?: ConfigStoreOptions): ConfigStore {
-  const stashName = options?.stashName ?? toolName;
   const codec = options?.codec;
   const codecName = codec?.name ?? PLAINTEXT_CODEC;
-  const dirs = appstash(stashName, { ensure: true, baseDir: options?.baseDir });
+  const dirs = appstash(options?.stashName ?? toolName, { ensure: true, baseDir: options?.baseDir });
+
   // Directories that already exist may be readable by others; tighten only the ones this store owns.
   const owned = [dirs.root, dirs.config, dirs.cache, dirs.data, dirs.logs, resolve(dirs, 'config', 'contexts'), resolve(dirs, 'config', 'vars')];
   const skipped: string[] = [];
@@ -186,100 +336,150 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     if ((stat.mode & 0o777) !== DIRECTORY_MODE) fs.chmodSync(dir, DIRECTORY_MODE);
   }
 
-  function settingsPath(): string {
-    return resolve(dirs, 'config', 'settings.json');
-  }
+  const settingsFile = resolve(dirs, 'config', 'settings.json');
+  const credentialsFile = resolve(dirs, 'config', 'credentials.json');
+  const projectsFile = resolve(dirs, 'config', 'projects.json');
 
-  function credentialsPath(): string {
-    return resolve(dirs, 'config', 'credentials.json');
-  }
-
-  function contextPath(name: string): string {
+  function namedConfigFile(collection: 'contexts' | 'vars', name: string): string {
     assertContextName(name);
-    const contextsDir = resolve(dirs, 'config', 'contexts');
-    if (!fs.existsSync(contextsDir)) {
-      fs.mkdirSync(contextsDir, { recursive: true, mode: DIRECTORY_MODE });
-    }
-    return path.join(contextsDir, `${name}.json`);
+    const dir = resolve(dirs, 'config', collection);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: DIRECTORY_MODE });
+    return path.join(dir, `${name}.json`);
   }
+
+  const contextPath = (name: string) => namedConfigFile('contexts', name);
+  const varsPath = (name: string) => namedConfigFile('vars', name);
 
   function loadSettings(): GlobalSettings {
-    return readJson<GlobalSettings>(settingsPath(), {});
+    return readJson(settingsFile, {});
   }
 
   function saveSettings(settings: GlobalSettings): void {
-    writeJson(settingsPath(), settings);
+    writeJson(settingsFile, settings);
   }
 
   function loadContext(name: string): ContextConfig | null {
-    return readJson<ContextConfig | null>(contextPath(name), null);
+    return readJson(contextPath(name), null);
   }
 
   function createContext(name: string, options: { endpoint: string; targets?: Record<string, ContextTargetEndpoint> }): ContextConfig {
-    const now = new Date().toISOString();
-    const context: ContextConfig = {
-      name,
-      endpoint: options.endpoint,
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (options.targets) {
-      context.targets = options.targets;
+    const filePath = contextPath(name);
+    return locked(filePath, () => {
+      const now = new Date().toISOString();
+      const existing = readJson<Record<string, unknown> | null>(filePath, null);
+      // A context that exists keeps its creation time and any field a newer writer added.
+      const context = {
+        ...(existing ?? {}),
+        name,
+        endpoint: options.endpoint,
+        createdAt: (existing?.createdAt as string | undefined) ?? now,
+        updatedAt: now,
+      } as ContextConfig;
+      if (options.targets) context.targets = options.targets;
+      else delete context.targets;
+      writeJson(filePath, context);
+      return context;
+    });
+  }
+
+  function readProjectsRoot(): Record<string, unknown> {
+    const stored = readJson<unknown>(projectsFile, { projects: [] });
+    if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
+    if (!Array.isArray(stored.projects)) throw new Error(`Invalid projects store in ${projectsFile}: projects must be a list.`);
+    return stored;
+  }
+
+  /** Valid entries only. An invalid entry is reported and skipped, never thrown. */
+  function loadProjects(): ProjectEntry[] {
+    const entries: ProjectEntry[] = [];
+    for (const [index, entry] of (readProjectsRoot().projects as unknown[]).entries()) {
+      const problem = projectEntryProblem(entry);
+      if (problem) {
+        console.warn(`Skipping invalid project entry "${entryLabel(entry, index)}" in ${projectsFile}: ${problem}`);
+        continue;
+      }
+      entries.push(entry as ProjectEntry);
     }
-    writeJson(contextPath(name), context);
-    return context;
+    return entries;
+  }
+
+  function listProjects(): ProjectEntry[] {
+    return loadProjects();
+  }
+
+  function getProject(id: string): ProjectEntry | null {
+    assertProjectId(id);
+    return loadProjects().find((entry) => entry.id === id) ?? null;
+  }
+
+  function upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry {
+    assertProjectId(id);
+    return locked(projectsFile, () => {
+      const root = readProjectsRoot();
+      const entries = root.projects as unknown[];
+      const index = entries.findIndex((item) => isRecord(item) && item.id === id);
+      const merged = {
+        ...(index === -1 ? {} : (entries[index] as Record<string, unknown>)),
+        ...definedFields(entry),
+        id,
+      } as ProjectEntry;
+      if (merged.createdAt === undefined) merged.createdAt = Date.now();
+      validateProjectEntry(merged, id, projectsFile);
+      if (index === -1) entries.push(merged);
+      else entries[index] = merged;
+      writeJson(projectsFile, { ...root, projects: entries });
+      return merged;
+    });
+  }
+
+  function removeProject(id: string): boolean {
+    assertProjectId(id);
+    return locked(projectsFile, () => {
+      const root = readProjectsRoot();
+      const entries = root.projects as unknown[];
+      const index = entries.findIndex((item) => isRecord(item) && item.id === id);
+      if (index === -1) return false;
+      entries.splice(index, 1);
+      writeJson(projectsFile, { ...root, projects: entries });
+      return true;
+    });
   }
 
   function listContexts(): ContextConfig[] {
     const contextsDir = resolve(dirs, 'config', 'contexts');
-    if (!fs.existsSync(contextsDir)) {
-      return [];
-    }
+    if (!fs.existsSync(contextsDir)) return [];
     return fs
       .readdirSync(contextsDir)
-      .filter(f => f.endsWith('.json'))
-      .map(f => readJson<ContextConfig | null>(path.join(contextsDir, f), null))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => readJson<ContextConfig | null>(path.join(contextsDir, file), null))
       .filter((ctx): ctx is ContextConfig => ctx !== null);
   }
 
   function deleteContext(name: string): boolean {
-    const p = contextPath(name);
-    if (fs.existsSync(p)) {
-      fs.unlinkSync(p);
-      const settings = loadSettings();
-      if (settings.currentContext === name) {
-        settings.currentContext = undefined;
-        saveSettings(settings);
-      }
-      return true;
+    const filePath = contextPath(name);
+    if (!fs.existsSync(filePath)) return false;
+    fs.unlinkSync(filePath);
+    const settings = loadSettings();
+    if (settings.currentContext === name) {
+      settings.currentContext = undefined;
+      saveSettings(settings);
     }
-    return false;
+    return true;
   }
 
   function getCurrentContext(): ContextConfig | null {
-    const settings = loadSettings();
-    if (settings.currentContext) {
-      return loadContext(settings.currentContext);
-    }
-    return null;
+    const name = loadSettings().currentContext;
+    return name ? loadContext(name) : null;
   }
 
   function setCurrentContext(name: string): boolean {
-    const context = loadContext(name);
-    if (!context) {
-      return false;
-    }
-    const settings = loadSettings();
-    settings.currentContext = name;
-    saveSettings(settings);
+    if (!loadContext(name)) return false;
+    saveSettings({ ...loadSettings(), currentContext: name });
     return true;
   }
 
   /** Map the secret fields of one entry through `transform`. */
-  function mapSecrets(
-    creds: ContextCredentials,
-    transform: (value: string) => string
-  ): ContextCredentials {
+  function mapSecrets(creds: ContextCredentials, transform: (value: string) => string): ContextCredentials {
     const mapped: ContextCredentials = { ...creds };
     for (const field of SECRET_FIELDS) {
       const value = mapped[field];
@@ -290,20 +490,20 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
 
   /** Stored credentials, still encoded. */
   function loadCredentials(): Credentials {
-    const credentials = readJson<Credentials>(credentialsPath(), { tokens: {} });
+    const credentials = readJson<Credentials>(credentialsFile, { tokens: {} });
     credentials.tokens = keyedMap(credentials.tokens);
     const fileCodec = credentials.codec ?? PLAINTEXT_CODEC;
     if (Object.keys(credentials.tokens).length > 0 && fileCodec !== codecName) {
       throw new Error(
-        `Credentials in ${credentialsPath()} were written with the "${fileCodec}" codec, ` +
-        `but this store uses "${codecName}". Sign in again to rewrite them.`
+        `Credentials in ${credentialsFile} were written with the "${fileCodec}" codec, ` +
+          `but this store uses "${codecName}". Sign in again to rewrite them.`
       );
     }
     return credentials;
   }
 
   function saveCredentials(credentials: Credentials): void {
-    writeJson(credentialsPath(), { ...credentials, codec: codecName }, 0o600);
+    writeJson(credentialsFile, { ...credentials, codec: codecName });
   }
 
   function setCredentials(contextName: string, creds: ContextCredentials): void {
@@ -315,64 +515,46 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
 
   function getCredentials(contextName: string): ContextCredentials | null {
     assertContextName(contextName);
-    const credentials = loadCredentials();
-    const stored = ownValue(credentials.tokens, contextName);
-    if (!stored) return null;
-    return codec ? mapSecrets(stored, codec.decode) : stored;
+    const stored = ownValue(loadCredentials().tokens, contextName);
+    return stored ? (codec ? mapSecrets(stored, codec.decode) : stored) : null;
   }
 
   function removeCredentials(contextName: string): boolean {
     assertContextName(contextName);
     const credentials = loadCredentials();
-    if (ownValue(credentials.tokens, contextName)) {
-      delete credentials.tokens[contextName];
-      saveCredentials(credentials);
-      return true;
-    }
-    return false;
-  }
-
-  function hasValidCredentials(contextName: string): boolean {
-    const creds = getCredentials(contextName);
-    if (!creds || !creds.token) {
-      return false;
-    }
-    if (creds.expiresAt) {
-      const expiresAt = new Date(creds.expiresAt);
-      if (expiresAt <= new Date()) {
-        return false;
-      }
-    }
+    if (!ownValue(credentials.tokens, contextName)) return false;
+    delete credentials.tokens[contextName];
+    saveCredentials(credentials);
     return true;
   }
 
+  function validCredentials(contextName: string): ContextCredentials | null {
+    const creds = getCredentials(contextName);
+    if (!creds?.token) return null;
+    if (creds.expiresAt && new Date(creds.expiresAt) <= new Date()) return null;
+    return creds;
+  }
+
+  function hasValidCredentials(contextName: string): boolean {
+    return validCredentials(contextName) !== null;
+  }
+
+  function endpointFor(context: ContextConfig, targetName: string): string {
+    const target = context.targets && ownValue(context.targets, targetName);
+    return target ? target.endpoint : context.endpoint;
+  }
+
   function getTargetEndpoint(targetName: string, contextName?: string): string | null {
-    let ctx: ContextConfig | null;
-    if (contextName) {
-      ctx = loadContext(contextName);
-    } else {
-      ctx = getCurrentContext();
-    }
-    if (!ctx) return null;
-    const target = ctx.targets && ownValue(ctx.targets, targetName);
-    return target ? target.endpoint : ctx.endpoint;
+    const context = contextName ? loadContext(contextName) : getCurrentContext();
+    return context ? endpointFor(context, targetName) : null;
   }
 
-  function varsPath(ctxName: string): string {
-    assertContextName(ctxName);
-    const varsDir = resolve(dirs, 'config', 'vars');
-    if (!fs.existsSync(varsDir)) {
-      fs.mkdirSync(varsDir, { recursive: true, mode: DIRECTORY_MODE });
-    }
-    return path.join(varsDir, `${ctxName}.json`);
+  function loadVars(contextName: string): Record<string, string> {
+    return keyedMap(readJson<Record<string, string>>(varsPath(contextName), {}));
   }
 
-  function loadVars(ctxName: string): Record<string, string> {
-    return keyedMap(readJson<Record<string, string>>(varsPath(ctxName), {}));
-  }
-
-  function saveVars(ctxName: string, vars: Record<string, string>): void {
-    writeJson(varsPath(ctxName), vars);
+  function saveVars(contextName: string, vars: Record<string, string>): void {
+    writeJson(varsPath(contextName), vars);
   }
 
   function resolveContextName(contextName?: string): string | null {
@@ -380,84 +562,66 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
       assertContextName(contextName);
       return contextName;
     }
-    const settings = loadSettings();
-    return settings.currentContext || null;
+    return loadSettings().currentContext || null;
   }
 
   function setVar(key: string, value: string, contextName?: string): void {
-    const ctxName = resolveContextName(contextName);
-    if (!ctxName) {
-      throw new Error('No active context. Run "context create" or "context use" first.');
-    }
-    const vars = loadVars(ctxName);
+    const name = resolveContextName(contextName);
+    if (!name) throw new Error('No active context. Run "context create" or "context use" first.');
+    const vars = loadVars(name);
     vars[key] = value;
-    saveVars(ctxName, vars);
+    saveVars(name, vars);
   }
 
   function getVar(key: string, contextName?: string): string | null {
-    const ctxName = resolveContextName(contextName);
-    if (!ctxName) return null;
-    const vars = loadVars(ctxName);
-    return ownValue(vars, key) ?? null;
+    const name = resolveContextName(contextName);
+    return name ? (ownValue(loadVars(name), key) ?? null) : null;
   }
 
   function deleteVar(key: string, contextName?: string): boolean {
-    const ctxName = resolveContextName(contextName);
-    if (!ctxName) return false;
-    const vars = loadVars(ctxName);
-    if (Object.hasOwn(vars, key)) {
-      delete vars[key];
-      saveVars(ctxName, vars);
-      return true;
-    }
-    return false;
+    const name = resolveContextName(contextName);
+    if (!name) return false;
+    const vars = loadVars(name);
+    if (!Object.hasOwn(vars, key)) return false;
+    delete vars[key];
+    saveVars(name, vars);
+    return true;
   }
 
   function listVars(contextName?: string): Record<string, string> {
-    const ctxName = resolveContextName(contextName);
-    if (!ctxName) return {};
-    return { ...loadVars(ctxName) };
+    const name = resolveContextName(contextName);
+    return name ? { ...loadVars(name) } : {};
   }
 
   function getClientConfig(targetName: string, contextName?: string): ClientConfig {
     const envPrefix = toolName.toUpperCase().replace(/[^A-Z0-9]/g, '_');
     const targetSuffix = targetName.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+    const context = contextName ? loadContext(contextName) : getCurrentContext();
 
-    // Tier 1: Try appstash store
-    const ctx = contextName ? loadContext(contextName) : getCurrentContext();
-    if (ctx) {
-      const endpoint = getTargetEndpoint(targetName, ctx.name);
-      const headers: Record<string, string> = {};
-      if (hasValidCredentials(ctx.name)) {
-        const creds = getCredentials(ctx.name);
-        if (creds?.token) {
-          headers['Authorization'] = `Bearer ${creds.token}`;
-        }
-      }
+    if (context) {
+      const endpoint = endpointFor(context, targetName);
       if (endpoint) {
-        return { endpoint, headers };
+        const creds = validCredentials(context.name);
+        return {
+          endpoint,
+          headers: creds?.token ? { Authorization: `Bearer ${creds.token}` } : {},
+        };
       }
     }
 
-    // Tier 2: Try env vars
-    const envToken = process.env[`${envPrefix}_TOKEN`];
-    const envEndpoint =
-      process.env[`${envPrefix}_${targetSuffix}_ENDPOINT`] ||
-      process.env[`${envPrefix}_ENDPOINT`];
-
+    const envEndpoint = process.env[`${envPrefix}_${targetSuffix}_ENDPOINT`] || process.env[`${envPrefix}_ENDPOINT`];
     if (envEndpoint) {
-      const headers: Record<string, string> = {};
-      if (envToken) {
-        headers['Authorization'] = `Bearer ${envToken}`;
-      }
-      return { endpoint: envEndpoint, headers };
+      const envToken = process.env[`${envPrefix}_TOKEN`];
+      return {
+        endpoint: envEndpoint,
+        headers: envToken ? { Authorization: `Bearer ${envToken}` } : {},
+      };
     }
 
-    // Tier 3: Throw with actionable error
     throw new Error(
       `No configuration found for target "${targetName}". ` +
-      `Set up a context with "${toolName} context create" and authenticate with "${toolName} auth", ` +
-      `or set ${envPrefix}_${targetSuffix}_ENDPOINT and ${envPrefix}_TOKEN environment variables.`
+        `Set up a context with "${toolName} context create" and authenticate with "${toolName} auth", ` +
+        `or set ${envPrefix}_${targetSuffix}_ENDPOINT and ${envPrefix}_TOKEN environment variables.`
     );
   }
 
@@ -471,6 +635,10 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     getCurrentContext,
     setCurrentContext,
     getTargetEndpoint,
+    listProjects,
+    getProject,
+    upsertProject,
+    removeProject,
     setCredentials,
     getCredentials,
     removeCredentials,
