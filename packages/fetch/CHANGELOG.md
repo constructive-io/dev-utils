@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.2.3](https://github.com/constructive-io/dev-utils/compare/@constructive-io/fetch@1.2.2...@constructive-io/fetch@1.2.3) (2026-12-09)
+
+### Bug Fixes
+
+- **fetch:** reject a \*.localhost request when its answer is cut or its signal has aborted ([#173](https://github.com/constructive-io/dev-utils/issues/173)) ([2a9f93a](https://github.com/constructive-io/dev-utils/commit/2a9f93af2cac9c9ae4148d7d3d14ce9de0787077))
+
 ## [1.2.2](https://github.com/constructive-io/dev-utils/compare/@constructive-io/fetch@1.2.1...@constructive-io/fetch@1.2.2) (2026-11-27)
 
 **Note:** Version bump only for package @constructive-io/fetch
