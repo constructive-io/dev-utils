@@ -56,20 +56,6 @@ export interface ProjectEntry {
   [key: string]: unknown;
 }
 
-/** A database reference in the old keyed-object store, resolved through a context file. */
-export interface LegacyProjectApi {
-  network: string;
-  app: string;
-}
-
-/** An entry of the old keyed-object store, returned as migration input. */
-export interface LegacyProjectEntry {
-  id: string;
-  name: string;
-  apis: LegacyProjectApi[];
-  [key: string]: unknown;
-}
-
 /** Shared fields to write into a project entry. Fields absent from the input stay unchanged. */
 export type ProjectEntryInput = Partial<ProjectEntry>;
 
@@ -143,10 +129,6 @@ export interface ConfigStore {
   getProject(id: string): ProjectEntry | null;
   upsertProject(id: string, entry: ProjectEntryInput): ProjectEntry;
   removeProject(id: string): boolean;
-  /** Replace the whole store, for a migration pass. Every entry is validated before anything is written. */
-  replaceProjects(entries: ProjectEntry[]): ProjectEntry[];
-  /** Read the old keyed-object store as migration input. `null` when the file is absent or already migrated. */
-  readLegacyProjects(): LegacyProjectEntry[] | null;
 
   setCredentials(contextName: string, creds: ContextCredentials): void;
   getCredentials(contextName: string): ContextCredentials | null;
@@ -333,18 +315,6 @@ function validateProjectEntry(entry: unknown, label: string, filePath: string): 
   if (problem) throw new Error(`Invalid project entry "${label}" in ${filePath}: ${problem}`);
 }
 
-function legacyProjectEntryProblem(entry: unknown): string | null {
-  if (!isRecord(entry)) return 'the entry must be an object.';
-  if (!isNonEmptyString(entry.name)) return 'name must be a non-empty string.';
-  if (!Array.isArray(entry.apis)) return 'apis must be a list.';
-  for (const [index, api] of entry.apis.entries()) {
-    if (!isRecord(api)) return `apis[${index}] must be an object.`;
-    if (!isNonEmptyString(api.network)) return `apis[${index}] must have a non-empty network string.`;
-    if (!isNonEmptyString(api.app)) return `apis[${index}] must have a non-empty app string.`;
-  }
-  return null;
-}
-
 const definedFields = (entry: ProjectEntryInput): Record<string, unknown> =>
   Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
 
@@ -415,13 +385,6 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
   function readProjectsRoot(): Record<string, unknown> {
     const stored = readJson<unknown>(projectsFile, { projects: [] });
     if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
-    if (!Object.hasOwn(stored, 'projects')) {
-      if (Object.keys(stored).length === 0) return { projects: [] };
-      throw new Error(
-        `The projects store in ${projectsFile} is in the old keyed-object form. ` +
-          'Read it with readLegacyProjects() and write the migrated entries back with replaceProjects().'
-      );
-    }
     if (!Array.isArray(stored.projects)) throw new Error(`Invalid projects store in ${projectsFile}: projects must be a list.`);
     return stored;
   }
@@ -480,40 +443,6 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
       writeJson(projectsFile, { ...root, projects: entries });
       return true;
     });
-  }
-
-  function replaceProjects(entries: ProjectEntry[]): ProjectEntry[] {
-    return locked(projectsFile, () => {
-      const ids = new Set<string>();
-      for (const [index, entry] of entries.entries()) {
-        validateProjectEntry(entry, entryLabel(entry, index), projectsFile);
-        if (ids.has(entry.id)) throw new Error(`Invalid project entry "${entry.id}" in ${projectsFile}: the id appears more than once.`);
-        ids.add(entry.id);
-      }
-      const existing = readJson<unknown>(projectsFile, null);
-      const root = isRecord(existing) && Object.hasOwn(existing, 'projects') ? existing : {};
-      writeJson(projectsFile, { ...root, projects: entries });
-      return entries;
-    });
-  }
-
-  /** The pre-array store: one object keyed by project id, each entry holding database references. */
-  function readLegacyProjects(): LegacyProjectEntry[] | null {
-    const stored = readJson<unknown>(projectsFile, null);
-    if (stored === null) return null;
-    if (!isRecord(stored)) throw new Error(`Invalid projects store in ${projectsFile}: the top level must be an object.`);
-    if (Object.hasOwn(stored, 'projects')) return null;
-
-    const entries: LegacyProjectEntry[] = [];
-    for (const [key, value] of Object.entries(stored)) {
-      const problem = legacyProjectEntryProblem(value);
-      if (problem) {
-        console.warn(`Skipping invalid legacy project entry "${key}" in ${projectsFile}: ${problem}`);
-        continue;
-      }
-      entries.push({ ...(value as Record<string, unknown>), id: key } as LegacyProjectEntry);
-    }
-    return entries;
   }
 
   function listContexts(): ContextConfig[] {
@@ -710,8 +639,6 @@ export function createConfigStore(toolName: string, options?: ConfigStoreOptions
     getProject,
     upsertProject,
     removeProject,
-    replaceProjects,
-    readLegacyProjects,
     setCredentials,
     getCredentials,
     removeCredentials,

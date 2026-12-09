@@ -174,8 +174,6 @@ export type {
   ContextTargetEndpoint,
   Credentials,
   GlobalSettings,
-  LegacyProjectApi,
-  LegacyProjectEntry,
   ProjectApi,
   ProjectApiEndpoint,
   ProjectEntry,
