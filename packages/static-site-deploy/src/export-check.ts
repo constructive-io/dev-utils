@@ -86,6 +86,12 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
   }
   readSitemap(sitemap, sitemapDoc);
 
+  const aliasPaths = new Map<string, string[]>([['index.html', ['']]]);
+  for (const [alias, key] of aliases) {
+    const paths = aliasPaths.get(key) ?? [];
+    paths.push(alias);
+    aliasPaths.set(key, paths);
+  }
   const pages = new Map([...files].filter(key => /\.html$/i.test(key)).map(key => {
     const document = parseDocument(read(key));
     const elements = DomUtils.findAll(element => element.name !== 'template', document.children);
@@ -100,41 +106,52 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
         (attribs.name?.toLowerCase() === 'twitter:card' || attribs.property?.toLowerCase() === 'twitter:card') && attribs.content?.trim())) {
       issues.push(`Missing twitter:card meta tag: ${key}`);
     }
-    const encoded = key.split('/').map(encodeURIComponent).join('/');
-    const path = '/' + encoded.replace(/(^|\/)index\.html$/, '$1');
-    const pageUrl = pageUrls.get(key) ?? new URL(path, site);
+    const urls = [key, ...(aliasPaths.get(key) ?? [])].map(path =>
+      new URL('/' + path.split('/').map(encodeURIComponent).join('/'), site),
+    );
     const baseHref = rendered.find(element => element.name === 'base' && 'href' in element.attribs)?.attribs.href;
     return [key, {
-      base: baseHref === undefined ? pageUrl : webUrl(baseHref, pageUrl) ?? pageUrl,
+      locations: urls.map(url => ({ path: url.pathname, base: webUrl(baseHref ?? '', url) ?? url })),
       links: rendered.flatMap(({ name, attribs }) => ['a', 'area'].includes(name) && 'href' in attribs ? [attribs.href] : []),
       anchors: new Set(rendered.flatMap(({ name, attribs }) => [attribs.id, name === 'a' ? attribs.name : undefined].filter(Boolean))),
     }] as const;
   }));
   const inbound = new Set<string>();
-  for (const [key, { base, links }] of pages) {
+  for (const [key, { locations, links }] of pages) {
     for (const href of new Set(links)) {
-      const url = webUrl(href, base);
-      if (!url || !internal(url)) continue;
-      const target = targetKey(url);
-      if (!target) {
-        issues.push(`Broken internal link in ${key}: ${JSON.stringify(href)}`);
-        continue;
-      }
-      const targetPage = pages.get(target);
-      const hash = url.hash.slice(1).split(':~:')[0];
-      if (targetPage && hash && hash.toLowerCase() !== 'top') {
-        let anchor: string;
-        try {
-          anchor = decodeURIComponent(hash);
-        } catch {
-          anchor = hash;
-        }
-        if (!targetPage.anchors.has(anchor)) {
-          issues.push(`Broken internal link (missing fragment) in ${key}: ${JSON.stringify(href)}`);
+      const missingTargets: string[] = [];
+      const missingFragments: string[] = [];
+      for (const { path, base } of locations) {
+        const url = webUrl(href, base);
+        if (!url || !internal(url)) continue;
+        const target = targetKey(url);
+        if (!target) {
+          missingTargets.push(path);
           continue;
         }
+        const targetPage = pages.get(target);
+        const hash = url.hash.slice(1).split(':~:')[0];
+        if (targetPage && hash && hash.toLowerCase() !== 'top') {
+          let anchor: string;
+          try {
+            anchor = decodeURIComponent(hash);
+          } catch {
+            anchor = hash;
+          }
+          if (!targetPage.anchors.has(anchor)) {
+            missingFragments.push(path);
+            continue;
+          }
+        }
+        if (key !== target) inbound.add(target);
       }
-      if (key !== target) inbound.add(target);
+      const report = (paths: string[], reason: string) => {
+        if (!paths.length) return;
+        const servedAt = paths.length === locations.length ? '' : ` (served at ${paths.join(', ')})`;
+        issues.push(`Broken internal link${reason} in ${key}${servedAt}: ${JSON.stringify(href)}`);
+      };
+      report(missingTargets, '');
+      report(missingFragments, ' (missing fragment)');
     }
   }
   for (const [key, url] of pageUrls) {

@@ -64,3 +64,15 @@ test('validates only routes that deploy uploads with the same alias option', () 
     'Broken internal link in index.html: "/about/"',
   ]);
 });
+
+test('checks relative links from the HTML file and every enabled alias', () => {
+  write('index.html', card + '<a href="/guide/">Guide</a>');
+  write('guide/index.html', card + '<a href="/">Home</a><a href="chapter">Chapter</a><a href="faq">FAQ</a>');
+  write('guide/chapter.html', card);
+  write('faq.html', card);
+  write('sitemap.xml', sitemap('/', '/guide/'));
+  expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([
+    'Broken internal link in guide/index.html (served at /guide): "chapter"',
+    'Broken internal link in guide/index.html (served at /guide/index.html, /guide/): "faq"',
+  ]);
+});
