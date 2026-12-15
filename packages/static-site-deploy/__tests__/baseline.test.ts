@@ -99,6 +99,14 @@ test('requires a www SITE_URL before using AWS and refuses to replace existing v
   expect(state.writes).toEqual([]);
 });
 
+test.each(['viewer-request', 'viewer-response'])('rejects a Lambda@Edge %s association before writing', EventType => {
+  const behavior = { PathPattern: '/private/*', LambdaFunctionAssociations: { Quantity: 1, Items: [{ EventType }] } };
+  const state = fakeCloudFront(false, [behavior]);
+  expect(() => baseline(config)).toThrow(`Existing Lambda@Edge ${EventType} association on /private/*`);
+  expect(mockExec.mock.calls.map(([, args]) => args[1])).toEqual(['get-distribution-config']);
+  expect(state.writes).toEqual([]);
+});
+
 test('plans without writes, then applies once and preserves custom errors on subsequent runs', () => {
   const state = fakeCloudFront();
   baseline(config, { dryRun: true, nextStaticCache: true });

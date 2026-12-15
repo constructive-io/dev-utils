@@ -153,6 +153,14 @@ export function baseline(config: SiteConfig, {
     if (overlap) throw new Error(`Cannot add ${staticPath}: it would shadow existing cache behavior ${overlap.PathPattern}.`);
   }
   const behaviorList = [current.DefaultCacheBehavior, ...existingBehaviors];
+  for (const behavior of behaviorList) {
+    const edge = behavior.LambdaFunctionAssociations?.Items?.find(
+      association => ['viewer-request', 'viewer-response'].includes(association.EventType),
+    );
+    if (edge) {
+      throw new Error(`Existing Lambda@Edge ${edge.EventType} association on ${behavior.PathPattern ?? 'the default behavior'}; cannot install the CloudFront Function redirect.`);
+    }
+  }
   const getFunction = (stage: string) => list<FunctionSummary>(
     'list-functions', 'FunctionList', '--stage', stage,
   ).find(fn => fn.Name === name);
@@ -163,7 +171,7 @@ export function baseline(config: SiteConfig, {
     const otherFunction = behavior.FunctionAssociations?.Items?.find(
       association => association.EventType === 'viewer-request' && association.FunctionARN !== functionArn,
     );
-    if (otherFunction || behavior.LambdaFunctionAssociations?.Items?.some(association => association.EventType === 'viewer-request')) {
+    if (otherFunction) {
       throw new Error(`Existing viewer-request association on ${behavior.PathPattern ?? 'the default behavior'}; cannot install the redirect without replacing it.`);
     }
   }
