@@ -110,41 +110,48 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
       new URL('/' + path.split('/').map(encodeURIComponent).join('/'), site),
     );
     const baseHref = rendered.find(element => element.name === 'base' && 'href' in element.attribs)?.attribs.href;
+    const baseAt = (url: URL) => webUrl(baseHref ?? '', url) ?? url;
+    const fallback = pageUrls.get(key) ?? urls.at(-1);
+    const canonicalHref = rendered.find(({ name, attribs }) => name === 'link' &&
+      attribs.rel?.toLowerCase().split(/\s+/).includes('canonical') && attribs.href)?.attribs.href;
+    const canonical = canonicalHref && webUrl(canonicalHref, baseAt(fallback));
     return [key, {
-      locations: urls.map(url => ({ path: url.pathname, base: webUrl(baseHref ?? '', url) ?? url })),
+      locations: urls.map(url => ({ path: url.pathname, base: baseAt(url) })),
+      canonicalBase: baseAt(canonical && internal(canonical) && targetKey(canonical) === key ? canonical : fallback),
       links: rendered.flatMap(({ name, attribs }) => ['a', 'area'].includes(name) && 'href' in attribs ? [attribs.href] : []),
       anchors: new Set(rendered.flatMap(({ name, attribs }) => [attribs.id, name === 'a' ? attribs.name : undefined].filter(Boolean))),
     }] as const;
   }));
+  const inspectLink = (href: string, base: URL) => {
+    const url = webUrl(href, base);
+    if (!url || !internal(url)) return {};
+    const target = targetKey(url);
+    if (!target) return { issue: 'target' };
+    const targetPage = pages.get(target);
+    const hash = url.hash.slice(1).split(':~:')[0];
+    if (targetPage && hash && hash.toLowerCase() !== 'top') {
+      let anchor: string;
+      try {
+        anchor = decodeURIComponent(hash);
+      } catch {
+        anchor = hash;
+      }
+      if (!targetPage.anchors.has(anchor)) return { issue: 'fragment' };
+    }
+    return { target };
+  };
   const inbound = new Set<string>();
-  for (const [key, { locations, links }] of pages) {
+  for (const [key, { locations, canonicalBase, links }] of pages) {
     for (const href of new Set(links)) {
       const missingTargets: string[] = [];
       const missingFragments: string[] = [];
       for (const { path, base } of locations) {
-        const url = webUrl(href, base);
-        if (!url || !internal(url)) continue;
-        const target = targetKey(url);
-        if (!target) {
-          missingTargets.push(path);
-          continue;
-        }
-        const targetPage = pages.get(target);
-        const hash = url.hash.slice(1).split(':~:')[0];
-        if (targetPage && hash && hash.toLowerCase() !== 'top') {
-          let anchor: string;
-          try {
-            anchor = decodeURIComponent(hash);
-          } catch {
-            anchor = hash;
-          }
-          if (!targetPage.anchors.has(anchor)) {
-            missingFragments.push(path);
-            continue;
-          }
-        }
-        if (key !== target) inbound.add(target);
+        const { issue } = inspectLink(href, base);
+        if (issue === 'target') missingTargets.push(path);
+        if (issue === 'fragment') missingFragments.push(path);
       }
+      const { target } = inspectLink(href, canonicalBase);
+      if (target && target !== key) inbound.add(target);
       const report = (paths: string[], reason: string) => {
         if (!paths.length) return;
         const servedAt = paths.length === locations.length ? '' : ` (served at ${paths.join(', ')})`;

@@ -76,3 +76,15 @@ test('checks relative links from the HTML file and every enabled alias', () => {
     'Broken internal link in guide/index.html (served at /guide/index.html, /guide/): "faq"',
   ]);
 });
+
+test.each([
+  ['/guide/', '', 'https://example.com/chapter (chapter.html)'],
+  ['/guide/', '<link rel="canonical" href="/guide">', 'https://example.com/guide/chapter (guide/chapter.html)'],
+])('uses the canonical route to count inbound links for %s (%s)', (guide, canonical, orphan) => {
+  write('index.html', card + `<a href="${guide}">Guide</a>`);
+  write('guide/index.html', card + canonical + '<a href="/">Home</a><a href="chapter">Chapter</a>');
+  write('guide/chapter.html', card);
+  write('chapter.html', card);
+  write('sitemap.xml', sitemap('/', guide, '/chapter', '/guide/chapter'));
+  expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([`Orphan sitemap page: ${orphan}`]);
+});
