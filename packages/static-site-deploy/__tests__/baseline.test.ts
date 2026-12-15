@@ -171,3 +171,13 @@ test.each(['*', '/_next/*', '/_next/stati?/*', '/*/static/*'])(
     expect(state.writes).toEqual([]);
   },
 );
+
+test('applies headers and redirect without a static cache opt-in even if an existing rule is shadowed', () => {
+  const state = fakeCloudFront(false, ['/_next/*', '/_next/static/*'].map(PathPattern => ({ PathPattern })));
+  baseline(config);
+  expect(state.writes).toEqual(['create-function', 'publish-function', 'create-response-headers-policy', 'update-distribution']);
+  expect(state.distribution().CacheBehaviors.Items).toMatchObject([
+    { PathPattern: '/_next/*', ResponseHeadersPolicyId: 'static-site-EXAMPLE' },
+    { PathPattern: '/_next/static/*', ResponseHeadersPolicyId: 'static-site-EXAMPLE' },
+  ]);
+});

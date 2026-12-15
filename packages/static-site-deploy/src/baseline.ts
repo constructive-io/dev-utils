@@ -152,7 +152,7 @@ export function baseline(config: SiteConfig, {
     const overlap = existingBehaviors.find(behavior => behavior.PathPattern && matchesStaticPrefix(behavior.PathPattern, true));
     if (overlap) throw new Error(`Cannot add ${staticPath}: it would shadow existing cache behavior ${overlap.PathPattern}.`);
   }
-  if (existingStaticIndex !== -1) {
+  if (nextStaticCache && existingStaticIndex !== -1) {
     const covering = existingBehaviors.slice(0, existingStaticIndex).find(({ PathPattern }) =>
       PathPattern?.endsWith('*') && matchesStaticPrefix(PathPattern, false),
     );
