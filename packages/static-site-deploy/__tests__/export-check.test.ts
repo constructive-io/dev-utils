@@ -43,6 +43,15 @@ test('reports missing meta, broken links and fragments, orphan and missing sitem
   ]);
 });
 
+test('treats key=value fragments as client-side state, not anchors', () => {
+  write('index.html', card + '<a href="/sandbox#tex=%5Cbegin%7Bpspicture%7D">Open</a><a href="/sandbox#a=1&amp;b=2">State</a>');
+  write('sandbox.html', card + '<a href="/">Home</a>');
+  write('sitemap.xml', sitemap('/', '/sandbox'));
+  expect(checkExport(outDir)).toEqual([]);
+  write('index.html', card + '<a href="/sandbox#a%3Db">Encoded</a><a href="/sandbox#a%26b=1">State</a>');
+  expect(checkExport(outDir)).toEqual(['Broken internal link (missing fragment) in index.html: "/sandbox#a%3Db"']);
+});
+
 test('reads a sitemap index and honors relative links from base href', () => {
   write('index.html', card + '<base href="/guide/"><a href="chapter">Chapter</a>');
   write('guide/chapter.html', card + '<a href="/">Home</a>');

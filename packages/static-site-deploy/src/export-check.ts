@@ -143,7 +143,7 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
       } catch {
         anchor = hash;
       }
-      if (!targetPage.anchors.has(anchor)) return { issue: 'fragment' };
+      if (!targetPage.anchors.has(anchor) && !/^[^=&]+=/.test(hash)) return { issue: 'fragment' };
     }
     return { target };
   };
