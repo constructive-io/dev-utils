@@ -162,3 +162,12 @@ test('preserves existing behavior priority when updating an exact static cache r
   baseline(config, { nextStaticCache: true });
   expect(state.distribution().CacheBehaviors.Items.map(behavior => behavior.PathPattern)).toEqual(paths);
 });
+
+test.each(['*', '/_next/*', '/_next/stati?/*', '/*/static/*'])(
+  'rejects an existing static behavior fully shadowed by %s before any writes', covering => {
+    const state = fakeCloudFront(false, [covering, '/_next/static/*'].map(PathPattern => ({ PathPattern })));
+    expect(() => baseline(config, { nextStaticCache: true })).toThrow(`fully shadowed by earlier cache behavior ${covering}`);
+    expect(mockExec.mock.calls.map(([, args]) => args[1])).toEqual(['get-distribution-config']);
+    expect(state.writes).toEqual([]);
+  },
+);

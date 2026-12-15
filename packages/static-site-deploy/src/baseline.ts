@@ -33,16 +33,16 @@ const defaultCsp = "default-src 'self'; base-uri 'self'; object-src 'none'; fram
 const year = 31536000;
 const staticPath = '/_next/static/*';
 
-function overlapsStaticPath(pattern: string) {
+function matchesStaticPrefix(pattern: string, allowSuffix: boolean) {
   const prefix = staticPath.slice(1, -1);
   let reachable = new Set([0]);
   for (const token of pattern.replace(/^\//, '')) {
     const next = new Set<number>();
     for (const index of reachable) {
-      if (index === prefix.length) return true;
+      if (allowSuffix && index === prefix.length) return true;
       if (token === '*') {
         for (let end = index; end <= prefix.length; end++) next.add(end);
-      } else if (token === '?' || token === prefix[index]) next.add(index + 1);
+      } else if (index < prefix.length && (token === '?' || token === prefix[index])) next.add(index + 1);
     }
     reachable = next;
   }
@@ -149,8 +149,14 @@ export function baseline(config: SiteConfig, {
   const existingBehaviors = current.CacheBehaviors.Items ?? [];
   const existingStaticIndex = existingBehaviors.findIndex(behavior => behavior.PathPattern?.replace(/^\//, '') === staticPath.slice(1));
   if (nextStaticCache && existingStaticIndex === -1) {
-    const overlap = existingBehaviors.find(behavior => behavior.PathPattern && overlapsStaticPath(behavior.PathPattern));
+    const overlap = existingBehaviors.find(behavior => behavior.PathPattern && matchesStaticPrefix(behavior.PathPattern, true));
     if (overlap) throw new Error(`Cannot add ${staticPath}: it would shadow existing cache behavior ${overlap.PathPattern}.`);
+  }
+  if (existingStaticIndex !== -1) {
+    const covering = existingBehaviors.slice(0, existingStaticIndex).find(({ PathPattern }) =>
+      PathPattern?.endsWith('*') && matchesStaticPrefix(PathPattern, false),
+    );
+    if (covering) throw new Error(`Existing ${staticPath} cache behavior is fully shadowed by earlier cache behavior ${covering.PathPattern}.`);
   }
   const behaviorList = [current.DefaultCacheBehavior, ...existingBehaviors];
   for (const behavior of behaviorList) {
