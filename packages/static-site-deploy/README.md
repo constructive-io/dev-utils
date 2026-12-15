@@ -41,7 +41,7 @@ Use an AWS profile with CloudFront policy, function and distribution management 
 - The viewer-request Function issues a 301 from the apex to the HTTPS www host, keeping the request path and query parameters. Set `SITE_URL` to the HTTPS www homepage so the deployment health check does not hit the redirect.
 - The policy sets HSTS (one day, no preload), nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and disables camera, microphone and geolocation. After verifying the site, use `--hsts-seconds 31536000` to raise HSTS to one year.
 - CSP is report-only by default. Supply `--csp 'POLICY'` to customize it (including a reporting endpoint if desired). Verify inline scripts, JSON-LD and embeds before adding `--enforce-csp`. Pass your chosen CSP and HSTS options on subsequent applications.
-- `--next-static-cache` optionally adds or updates a prioritized `/_next/static/*` behavior, with CloudFront and browsers caching immutable assets for one year. Once created, subsequent baseline runs keep it managed. Use it only for content-addressed exports.
+- `--next-static-cache` optionally adds or updates a `/_next/static/*` behavior, with CloudFront and browsers caching immutable assets for one year. Existing rules keep their priority; the command refuses to add a rule that would shadow another ordered behavior. Once created, subsequent baseline runs keep it managed. Use it only for content-addressed exports.
 
 ## Static export checks in CI
 

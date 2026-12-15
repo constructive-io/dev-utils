@@ -13,7 +13,7 @@ const config = {
 const fn = { Name: 'static-site-EXAMPLE', FunctionMetadata: { FunctionARN: 'example-function-arn' } };
 const mockExec = jest.mocked(execFileSync);
 
-function fakeCloudFront(conflict = false) {
+function fakeCloudFront(conflict = false, behaviors: { PathPattern: string }[] = []) {
   let dev = '';
   let live = '';
   const policies = new Map();
@@ -23,7 +23,7 @@ function fakeCloudFront(conflict = false) {
       TargetOriginId: 'example-origin', ForwardedValues: {}, MinTTL: 0,
       ...(conflict ? { FunctionAssociations: { Quantity: 1, Items: [{ EventType: 'viewer-request', FunctionARN: 'other-function' }] } } : {}),
     },
-    CacheBehaviors: { Quantity: 0 },
+    CacheBehaviors: { Quantity: behaviors.length, Items: behaviors },
     CustomErrorResponses: { Quantity: 1, Items: [{ ErrorCode: 404, ResponsePagePath: '/404.html' }] },
   };
   const writes: string[] = [];
@@ -137,4 +137,20 @@ test('plans without writes, then applies once and preserves custom errors on sub
   expect(state.writes).toEqual(['update-response-headers-policy', 'update-response-headers-policy']);
   expect(headers().SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy).toBe("default-src 'self'");
   expect(headers().SecurityHeadersConfig.StrictTransportSecurity.AccessControlMaxAgeSec).toBe(31536000);
+});
+
+test.each(['/_next/static/private/*', '_next/*/chunk.js', '/_next/stati?/file.js'])(
+  'refuses to shadow overlapping behavior %s before writing to CloudFront', PathPattern => {
+    const behavior = { PathPattern, TrustedKeyGroups: { Enabled: true, Quantity: 1, Items: ['example-key-group'] } };
+    const state = fakeCloudFront(false, [behavior]);
+    expect(() => baseline(config, { nextStaticCache: true })).toThrow(`it would shadow existing cache behavior ${PathPattern}`);
+    expect(state.writes).toEqual([]);
+  },
+);
+
+test('preserves existing behavior priority when updating an exact static cache rule', () => {
+  const paths = ['/_next/static/private/*', '/_next/static/*', '/images/*'];
+  const state = fakeCloudFront(false, paths.map(PathPattern => ({ PathPattern })));
+  baseline(config, { nextStaticCache: true });
+  expect(state.distribution().CacheBehaviors.Items.map(behavior => behavior.PathPattern)).toEqual(paths);
 });

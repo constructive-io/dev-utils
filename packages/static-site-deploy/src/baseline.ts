@@ -33,6 +33,22 @@ const defaultCsp = "default-src 'self'; base-uri 'self'; object-src 'none'; fram
 const year = 31536000;
 const staticPath = '/_next/static/*';
 
+function overlapsStaticPath(pattern: string) {
+  const prefix = staticPath.slice(1, -1);
+  let reachable = new Set([0]);
+  for (const token of pattern.replace(/^\//, '')) {
+    const next = new Set<number>();
+    for (const index of reachable) {
+      if (index === prefix.length) return true;
+      if (token === '*') {
+        for (let end = index; end <= prefix.length; end++) next.add(end);
+      } else if (token === '?' || token === prefix[index]) next.add(index + 1);
+    }
+    reachable = next;
+  }
+  return reachable.has(prefix.length);
+}
+
 export function redirectCode(apex: string, www: string) {
   return `function handler(event) {
   var request = event.request;
@@ -131,6 +147,11 @@ export function baseline(config: SiteConfig, {
     throw new Error('The distribution must already have both the apex and www aliases.');
   }
   const existingBehaviors = current.CacheBehaviors.Items ?? [];
+  const existingStaticIndex = existingBehaviors.findIndex(behavior => behavior.PathPattern?.replace(/^\//, '') === staticPath.slice(1));
+  if (nextStaticCache && existingStaticIndex === -1) {
+    const overlap = existingBehaviors.find(behavior => behavior.PathPattern && overlapsStaticPath(behavior.PathPattern));
+    if (overlap) throw new Error(`Cannot add ${staticPath}: it would shadow existing cache behavior ${overlap.PathPattern}.`);
+  }
   const behaviorList = [current.DefaultCacheBehavior, ...existingBehaviors];
   const getFunction = (stage: string) => list<FunctionSummary>(
     'list-functions', 'FunctionList', '--stage', stage,
@@ -208,7 +229,7 @@ export function baseline(config: SiteConfig, {
     };
     let updatedBehaviors = existingBehaviors.map(behavior => associate(behavior, headers));
     const staticName = `${name}-next-static`;
-    const existing = existingBehaviors.find(behavior => behavior.PathPattern?.replace(/^\//, '') === staticPath.slice(1));
+    const existing = existingBehaviors[existingStaticIndex];
     const previousStaticPolicy = headerPolicies.find(policy => policy.ResponseHeadersPolicyConfig.Name === staticName);
     if (nextStaticCache || (existing && previousStaticPolicy?.Id === existing.ResponseHeadersPolicyId && previousStaticPolicy)) {
       const staticHeaders = ensurePolicy('response-headers', headerConfig(staticName, Number(hstsSeconds), csp, enforceCsp, true));
@@ -218,7 +239,8 @@ export function baseline(config: SiteConfig, {
       delete immutable.MinTTL;
       delete immutable.DefaultTTL;
       delete immutable.MaxTTL;
-      updatedBehaviors = [immutable, ...updatedBehaviors.filter(behavior => behavior.PathPattern !== existing?.PathPattern)];
+      if (existing) updatedBehaviors[existingStaticIndex] = immutable;
+      else updatedBehaviors = [immutable, ...updatedBehaviors];
     }
     const updated = {
       ...current,
