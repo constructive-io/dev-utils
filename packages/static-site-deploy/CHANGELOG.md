@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [0.4.5](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.4.4...@constructive-io/static-site-deploy@0.4.5) (2026-12-15)
+
+### Bug Fixes
+
+- **static-site-deploy:** treat key=value fragments as client-side state in export check ([#176](https://github.com/constructive-io/dev-utils/issues/176)) ([0289b51](https://github.com/constructive-io/dev-utils/commit/0289b51f30e9aba6da3f2b14aeedf34be2445208))
+
 ## [0.4.4](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.4.3...@constructive-io/static-site-deploy@0.4.4) (2026-12-15)
 
 **Note:** Version bump only for package @constructive-io/static-site-deploy
