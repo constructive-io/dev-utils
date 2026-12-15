@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import * as exportModule from '../src/export';
 import { checkExport } from '../src/export-check';
 
 const card = '<meta CONTENT="summary" NAME="twitter:card">';
@@ -87,4 +88,23 @@ test.each([
   write('chapter.html', card);
   write('sitemap.xml', sitemap('/', guide, '/chapter', '/guide/chapter'));
   expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([`Orphan sitemap page: ${orphan}`]);
+});
+
+test('uses the primary served route for unlisted pages regardless of alias order', () => {
+  write('index.html', card + '<a href="/guide/">Guide</a>');
+  write('guide/index.html', card + '<a href="/">Home</a><a href="chapter">Chapter</a>');
+  write('guide/chapter.html', card);
+  write('chapter.html', card);
+  write('sitemap.xml', sitemap('/', '/chapter', '/guide/chapter'));
+  const original = exportModule.exportAliases;
+  const reversed = jest.spyOn(exportModule, 'exportAliases').mockImplementation((...args) =>
+    new Map([...original(...args)].reverse()),
+  );
+  try {
+    expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([
+      'Orphan sitemap page: https://example.com/chapter (chapter.html)',
+    ]);
+  } finally {
+    reversed.mockRestore();
+  }
 });

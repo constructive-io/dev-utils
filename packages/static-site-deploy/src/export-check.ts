@@ -92,6 +92,15 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
     paths.push(alias);
     aliasPaths.set(key, paths);
   }
+  const servedUrl = (path: string) => new URL('/' + path.split('/').map(encodeURIComponent).join('/'), site);
+  const primaryPath = (key: string) => {
+    if (key === 'index.html') return '';
+    const directoryIndex = key.endsWith('/index.html');
+    const clean = key.slice(0, directoryIndex ? -'/index.html'.length : -'.html'.length);
+    const slash = `${clean}/`;
+    if (directoryIndex && aliases.get(slash) === key) return slash;
+    return aliases.get(clean) === key ? clean : key;
+  };
   const pages = new Map([...files].filter(key => /\.html$/i.test(key)).map(key => {
     const document = parseDocument(read(key));
     const elements = DomUtils.findAll(element => element.name !== 'template', document.children);
@@ -106,12 +115,10 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
         (attribs.name?.toLowerCase() === 'twitter:card' || attribs.property?.toLowerCase() === 'twitter:card') && attribs.content?.trim())) {
       issues.push(`Missing twitter:card meta tag: ${key}`);
     }
-    const urls = [key, ...(aliasPaths.get(key) ?? [])].map(path =>
-      new URL('/' + path.split('/').map(encodeURIComponent).join('/'), site),
-    );
+    const urls = [key, ...(aliasPaths.get(key) ?? [])].map(servedUrl);
     const baseHref = rendered.find(element => element.name === 'base' && 'href' in element.attribs)?.attribs.href;
     const baseAt = (url: URL) => webUrl(baseHref ?? '', url) ?? url;
-    const fallback = pageUrls.get(key) ?? urls.at(-1);
+    const fallback = pageUrls.get(key) ?? servedUrl(primaryPath(key));
     const canonicalHref = rendered.find(({ name, attribs }) => name === 'link' &&
       attribs.rel?.toLowerCase().split(/\s+/).includes('canonical') && attribs.href)?.attribs.href;
     const canonical = canonicalHref && webUrl(canonicalHref, baseAt(fallback));
