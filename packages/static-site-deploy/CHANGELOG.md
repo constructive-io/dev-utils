@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [0.4.4](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.4.3...@constructive-io/static-site-deploy@0.4.4) (2026-12-15)
+
+**Note:** Version bump only for package @constructive-io/static-site-deploy
+
 ## [0.4.3](https://github.com/constructive-io/dev-utils/compare/@constructive-io/static-site-deploy@0.4.2...@constructive-io/static-site-deploy@0.4.3) (2026-12-09)
 
 **Note:** Version bump only for package @constructive-io/static-site-deploy
