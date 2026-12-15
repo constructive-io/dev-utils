@@ -29,6 +29,7 @@
   "dependencies": {
     "12factor-env": "1.34.0",
     "appstash": "workspace:*",
+    "htmlparser2": "^10.1.0",
     "inquirerer": "workspace:*"
   },
   "devDependencies": {

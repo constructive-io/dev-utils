@@ -72,6 +72,19 @@ test('setup preserves a saved AWS profile when ambient credentials make it optio
   assert.doesNotMatch(file, /example-key|example-secret/);
 });
 
+test('checks the exported directory without AWS settings and exits nonzero for issues', () => {
+  const { cliRun, cwd } = fixture();
+  mkdirSync(join(cwd, 'out'));
+  writeFileSync(join(cwd, 'out', 'index.html'), '<a href="/missing">Missing</a>');
+  writeFileSync(join(cwd, 'out', 'sitemap.xml'), '<urlset><url><loc>https://example.com/</loc></url></urlset>');
+  const result = cliRun(['check', 'out']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Static export check failed \(3 issues\)/);
+  assert.match(result.stderr, /Missing twitter:card meta tag/);
+  assert.match(result.stderr, /Broken internal link/);
+  assert.match(result.stderr, /Orphan sitemap page/);
+});
+
 function fakeDeploy() {
   const fixtureState = fixture();
   const { cwd, mock } = fixtureState;
@@ -82,7 +95,7 @@ function fakeDeploy() {
   const log = "const args = process.argv.slice(2); require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify([";
   mock('aws', log + `'aws', ...args]) + '\\n');
 const [service, command] = args;
-if (process.env.FAIL_ALIAS && args.at(-1) === process.env.FAIL_ALIAS) process.exit(7);
+if (process.env.FAIL_ALIAS && args.includes(process.env.FAIL_ALIAS)) process.exit(7);
 if (command === 'create-invalidation') console.log('{"Invalidation":{"Id":"EXAMPLE"}}');
 if (command === 'wait' && process.env.WAIT_FAILURE) process.exit(9);
 if (command === 'list-objects-v2') {
@@ -90,7 +103,8 @@ if (command === 'list-objects-v2') {
     console.log(JSON.stringify({Contents: [{Key: 'manual/data.json'}, ...(process.env.EXTRA_KEY ? [{Key: process.env.EXTRA_KEY}] : [])]}));
   } else {
     console.log(JSON.stringify({
-      Contents: ['old.html', '_next/static/old.js', 'new-page', 'asset.js', 'old-lesson.md', 'llms.txt'].map(Key => ({Key})),
+      Contents: [...['old.html', '_next/static/old.js', 'new-page', 'asset.js', 'old-lesson.md', 'llms.txt'].map(Key => ({Key})),
+        ...JSON.parse(process.env.LISTED_OBJECTS ?? '[]')],
       IsTruncated: true, NextContinuationToken: process.env.TOKEN ?? 'page-2',
     }));
   }
@@ -112,16 +126,15 @@ test('uploads and refreshes aliases before verifying and pruning across pages', 
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(calls().map(([tool, service, command]) => tool === 'curl' ? 'check' : `${service} ${command}`), [
-    's3 cp', 's3 cp', 's3 cp', 'cloudfront create-invalidation', 'cloudfront wait',
-    'check', 's3api list-objects-v2', 's3api list-objects-v2', 's3api delete-objects',
-    'cloudfront create-invalidation', 'cloudfront wait',
+    's3api list-objects-v2', 's3api list-objects-v2', 's3 cp', 's3 cp', 's3 cp', 's3api copy-object',
+    'cloudfront create-invalidation', 'cloudfront wait', 'check', 's3api delete-objects',
+    'cloudfront create-invalidation',
   ]);
-  const upload = calls()[0];
-  assert.deepEqual(upload.slice(4), ['s3://example-site-bucket', '--recursive', '--exclude', '*.md', '--exclude', 'llms.txt']);
-  const copy = calls()[2];
-  assert.deepEqual(copy.slice(3), [
-    's3://example-site-bucket/new-page/index.html', 's3://example-site-bucket/new-page',
-  ]);
+  const upload = calls().find(args => args[4] === 's3://example-site-bucket/index.html');
+  assert.deepEqual(upload.slice(5), ['--cache-control', 'public, max-age=0, must-revalidate']);
+  const copy = calls().find(args => args[2] === 'copy-object');
+  assert.ok(copy.includes('--copy-source=example-site-bucket/new-page/index.html') && copy.includes('--key=new-page'));
+  assert.equal(copy.at(-1), 'public, max-age=0, must-revalidate');
   const deleteArgs = calls().find(args => args[2] === 'delete-objects');
   assert.deepEqual(JSON.parse(deleteArgs[deleteArgs.indexOf('--delete') + 1]), {
     Objects: [{ Key: 'old.html' }, { Key: '_next/static/old.js' }],
@@ -135,8 +148,8 @@ test('prefers the directory index when both forms produce the same extensionless
   writeFileSync(join(cwd, 'out', '404.html'), '');
   const result = cliRun(['deploy', '--site', site], targets);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(calls().filter(args => args[4] === 's3://example-site-bucket/404').map(args => args[3]), [
-    's3://example-site-bucket/404/index.html',
+  assert.deepEqual(calls().filter(args => args.includes('--key=404')).map(args => args[5]), [
+    '--copy-source=example-site-bucket/404/index.html',
   ]);
 });
 
@@ -150,8 +163,8 @@ const { appendFileSync } = require('node:fs');
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
   const child = spawn(command, args, options);
-  if (command === 'aws') {
-    const record = event => appendFileSync(process.env.CALLS, JSON.stringify([event, args.at(-1)]) + '\\n');
+  if (command === 'aws' && args[1] === 'copy-object') {
+    const record = event => appendFileSync(process.env.CALLS, JSON.stringify([event, args.find(arg => arg.startsWith('--key='))]) + '\\n');
     record('copy-start');
     child.once('close', () => record('copy-close'));
   }
@@ -163,7 +176,7 @@ childProcess.spawn = (command, args, options) => {
   });
   assert.equal(result.status, 0, result.stderr);
   const events = calls();
-  assert.ok(events.slice(0, 2).every(args => args.includes('--recursive')));
+  assert.ok(events.findLastIndex(args => args[2] === 'cp') < events.findIndex(args => args[0] === 'copy-start'));
   const invalidation = events.findIndex(args => args[2] === 'create-invalidation');
   const active = new Set();
   let peak = 0;
@@ -189,8 +202,8 @@ test('does not invalidate, health-check, or prune after an alias copy fails', ()
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /AWS s3api copy-object failed for alias "new-page\/" \(7\)/);
-  assert.ok(calls().some(args => args.at(-1) === 's3://example-site-bucket/new-page'));
-  assert.ok(!calls().some(args => args[0] === 'curl' || args[1] === 'cloudfront' || args[2] === 'list-objects-v2'));
+  assert.ok(calls().some(args => args.includes('--key=new-page')));
+  assert.ok(!calls().some(args => args[0] === 'curl' || args[1] === 'cloudfront' || args[2] === 'delete-objects'));
 });
 
 test('continues to invalidate when there are no aliases', () => {
@@ -198,7 +211,7 @@ test('continues to invalidate when there are no aliases', () => {
   rmSync(join(cwd, 'out', 'new-page'), { recursive: true });
   const result = cliRun(['deploy', '--site', site], targets);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(calls().slice(0, 3).map(args => args.slice(1, 3)), [
+  assert.deepEqual(calls().slice(2, 5).map(args => args.slice(1, 3)), [
     ['s3', 'cp'], ['s3', 'cp'], ['cloudfront', 'create-invalidation'],
   ]);
 });
@@ -226,13 +239,40 @@ test.each(['a space%', '-archive'])('copies a trailing-slash alias for %s and ke
     ...targets, EXTRA_KEY: `${route}/`,
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(calls().some(args => args[4] === `s3://example-site-bucket/${route}`));
-  assert.deepEqual(calls().find(args => args[2] === 'copy-object' && args.at(-1) === `--key=${route}/`), [
+  assert.ok(calls().some(args => args.includes(`--key=${route}`)));
+  assert.deepEqual(calls().find(args => args[2] === 'copy-object' && args.includes(`--key=${route}/`)).slice(0, 7), [
     'aws', 's3api', 'copy-object', '--bucket', 'example-site-bucket',
     `--copy-source=example-site-bucket/${route}/index.html`, `--key=${route}/`,
   ]);
   const deleteArgs = calls().find(args => args[2] === 'delete-objects');
   assert.ok(!JSON.parse(deleteArgs.at(-3)).Objects.some(({ Key }) => Key === `${route}/`));
+});
+
+test('skips matching files and aliases and repairs stale aliases independently', () => {
+  const { cliRun, calls } = fakeDeploy();
+  const matches = ['index.html', 'new-page/index.html', 'asset.js', 'new-page'].map(Key => ({
+    Key, Size: 0, ETag: '"d41d8cd98f00b204e9800998ecf8427e"',
+  }));
+  const result = cliRun(['deploy', '--site', site, '--trailing-slash-aliases'], {
+    ...targets, LISTED_OBJECTS: JSON.stringify(matches), EXTRA_KEY: 'new-page/',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(calls().filter(args => args[2] === 'cp').length, 0);
+  assert.deepEqual(calls().filter(args => args[2] === 'copy-object').map(args => args[6]), ['--key=new-page/']);
+});
+
+test('sets per-file cache headers and supports refreshing metadata on existing files', () => {
+  const { cliRun, calls, cwd } = fakeDeploy();
+  mkdirSync(join(cwd, 'out', '_next', 'static'), { recursive: true });
+  for (const key of ['_next/static/chunk.js', 'example.png', 'notes.md']) writeFileSync(join(cwd, 'out', key), '');
+  const result = cliRun(['deploy', '--site', site, '--refresh-cache-control', '--cache-control', '*.md=no-cache'], {
+    ...targets, LISTED_OBJECTS: JSON.stringify([{ Key: 'notes.md', Size: 0, ETag: '"d41d8cd98f00b204e9800998ecf8427e"' }]),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const upload = key => calls().find(args => args[4] === `s3://example-site-bucket/${key}`).slice(5);
+  assert.deepEqual(upload('_next/static/chunk.js'), ['--cache-control', 'public, max-age=31536000, immutable']);
+  assert.deepEqual(upload('example.png'), ['--cache-control', 'public, max-age=86400']);
+  assert.deepEqual(upload('notes.md'), ['--cache-control', 'no-cache', '--content-type', 'text/plain; charset=utf-8']);
 });
 
 for (const [label, additional, error] of [

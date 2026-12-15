@@ -16,7 +16,7 @@ Setup uses your existing AWS CLI profile; it never asks for AWS credentials. Whe
 
 Shell variables take precedence over saved values: `AWS_S3_BUCKET`, `AWS_CLOUDFRONT_DISTRIBUTION_ID`, `SITE_URL` (HTTPS), `AWS_REGION`, and `AWS_PROFILE`. Provisioning is optional and has a separate confirmation; automatic prompting during a deploy never provisions anything. To validate inputs without building or deploying, use `static-site-deploy check --site OWNER/REPO`.
 
-Deploy uploads the export, refreshes extensionless aliases, and waits for CloudFront invalidation. Only after the public homepage returns HTTP 200 with HTML and the bucket listing is complete does it prune keys absent from the export and its aliases, including stale pages and old assets. A final invalidation follows deletion. Use a dedicated bucket, and serialize deployments, including local ones.
+Deploy lists the bucket and uploads only objects whose sizes or MD5 ETags do not match. It also repairs missing or outdated extensionless aliases. Objects with non-MD5 ETags (for example multipart uploads or SSE-KMS objects) are written again because equality cannot be established. Deploy waits for CloudFront invalidation and requires the public homepage to return HTTP 200 with HTML before pruning objects absent from the export and its aliases. If objects were deleted, it submits a final invalidation without waiting for it. Use a dedicated bucket and serialize deployments, including local ones.
 
 By default, existing Markdown files (`*.md`) and the root `llms.txt` are preserved when absent from the export. Repeat `--preserve PATTERN` to replace that list with a site-specific list. Patterns match full keys, with `*` matching any number of characters, including slashes.
 
@@ -25,6 +25,31 @@ Per-site deploy options:
 - `--dry-run` lists planned uploads, alias copies, and stale-key deletions. It needs read-only access to list the bucket, but does not upload, delete, invalidate CloudFront, check the homepage, or save answers to prompts.
 - `--trailing-slash-aliases` adds `foo/` alongside `foo` for `foo/index.html`. The default creates only `foo`; neither mode creates an alias for the root `index.html`.
 - `--verify-homepage` also requires the HTTP 200 HTML response body to match the export's `index.html` byte for byte before pruning. Use it when CloudFront serves the export without modifying the response body.
+- `--cache-control 'GLOB=VALUE'` overrides caching for matching export keys. Repeat in priority order (first match wins). Aliases inherit the rule for their HTML source. Defaults: `_next/static/*` is public and immutable for one year; other HTML is public with `max-age=0, must-revalidate`; images are public for one day; everything else is public for five minutes.
+- `--refresh-cache-control` forces writes even if the content is unchanged. Use it once to apply headers to existing objects when upgrading or changing cache rules. Preview the writes with `--dry-run`.
+
+## CloudFront baseline
+
+```sh
+export SITE_URL=https://www.example.com/
+pnpm exec static-site-deploy baseline --site OWNER/REPO --dry-run
+pnpm exec static-site-deploy baseline --site OWNER/REPO
+```
+
+Use an AWS profile with CloudFront policy, function and distribution management permissions. The command changes the existing distribution, not DNS, certificates, or custom error responses; configure any 403/404 mapping to `/404.html` separately. Both the apex and www names must already be distribution aliases. The command refuses to replace another viewer-request function or Lambda association. It attaches a distribution-specific response headers policy, replacing any currently attached response headers policy. Review those associations before applying. Dry-run reads CloudFront configuration without writing.
+
+- The viewer-request Function issues a 301 from the apex to the HTTPS www host, keeping the request path and query parameters. Set `SITE_URL` to the HTTPS www homepage so the deployment health check does not hit the redirect.
+- The policy sets HSTS (one day, no preload), nosniff, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and disables camera, microphone and geolocation. After verifying the site, use `--hsts-seconds 31536000` to raise HSTS to one year.
+- CSP is report-only by default. Supply `--csp 'POLICY'` to customize it (including a reporting endpoint if desired). Verify inline scripts, JSON-LD and embeds before adding `--enforce-csp`. Pass your chosen CSP and HSTS options on subsequent applications.
+- `--next-static-cache` optionally adds or updates a prioritized `/_next/static/*` behavior, with CloudFront and browsers caching immutable assets for one year. Once created, subsequent baseline runs keep it managed. Use it only for content-addressed exports.
+
+## Static export checks in CI
+
+```sh
+pnpm exec static-site-deploy check out
+```
+
+Run after building the static export. The command uses local files only and exits nonzero if HTML pages are missing a nonempty `twitter:card` meta tag, links to internal pages or files are broken (including HTML fragment links), or sitemap pages receive no link from a different exported page. Relative and absolute links and clean HTML routes are supported. The default sitemap is `out/sitemap.xml`; `--sitemap PATH` selects a different path relative to the export. Local sitemap indexes are supported. Use `--site-url https://www.example.com/` or `SITE_URL` if the site URL cannot be inferred from the sitemap. External links are not fetched or checked. The existing `check --site OWNER/REPO` still validates deploy configuration.
 
 ## GitHub Actions and AWS OIDC
 

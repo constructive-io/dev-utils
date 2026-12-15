@@ -541,6 +541,9 @@ importers:
       appstash:
         specifier: workspace:*
         version: link:../appstash/dist
+      htmlparser2:
+        specifier: ^10.1.0
+        version: 10.1.0
       inquirerer:
         specifier: workspace:*
         version: link:../inquirerer/dist
