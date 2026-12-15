@@ -5,7 +5,7 @@ import { DomUtils, parseDocument } from 'htmlparser2';
 
 import { exportAliases, exportKeys } from './export';
 
-type Options = { siteUrl?: string; sitemap?: string };
+type Options = { siteUrl?: string; sitemap?: string; trailingSlashAliases?: boolean };
 
 function webUrl(value: string, base?: URL) {
   try {
@@ -39,12 +39,12 @@ function sitemapEntries(xml: string) {
   return { index, urls };
 }
 
-export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml' }: Options = {}) {
+export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml', trailingSlashAliases }: Options = {}) {
   const root = resolve(directory);
   const files = new Set(exportKeys(root));
   if (!files.has('index.html')) throw new Error(`Site export is missing ${directory}/index.html`);
   if (!files.has(sitemap)) throw new Error(`Site export is missing sitemap ${JSON.stringify(sitemap)}; use --sitemap to select an exported sitemap.`);
-  const aliases = exportAliases(files, true);
+  const aliases = exportAliases(files, trailingSlashAliases);
   const issues: string[] = [];
   const read = (key: string) => readFileSync(resolve(root, key), 'utf8');
   const sitemapDoc = sitemapEntries(read(sitemap));
@@ -56,7 +56,7 @@ export function checkExport(directory: string, { siteUrl, sitemap = 'sitemap.xml
   const targetKey = (url: URL) => {
     const key = urlKey(url);
     if (key === undefined) return undefined;
-    return key === '' ? 'index.html' : files.has(key) ? key : aliases.get(key) ?? aliases.get(key.replace(/\/$/, ''));
+    return key === '' ? 'index.html' : files.has(key) ? key : aliases.get(key);
   };
   const pageUrls = new Map<string, URL>();
   const visited = new Set<string>();

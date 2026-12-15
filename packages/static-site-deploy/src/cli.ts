@@ -18,7 +18,7 @@ const usage = `Usage:
     [--dry-run] [--trailing-slash-aliases] [--verify-homepage]
     [--cache-control GLOB=VALUE ...] [--refresh-cache-control]
   static-site-deploy check --site OWNER/REPO
-  static-site-deploy check OUT_DIR [--site-url URL] [--sitemap PATH]
+  static-site-deploy check OUT_DIR [--site-url URL] [--sitemap PATH] [--trailing-slash-aliases]
   static-site-deploy baseline --site OWNER/REPO [--dry-run] [--hsts-seconds SECONDS]
     [--csp POLICY] [--enforce-csp] [--next-static-cache]
   static-site-deploy setup --site OWNER/REPO [--provision] [--dry-run] [--yes]
@@ -106,15 +106,20 @@ async function main() {
   if (command !== 'setup' && (options.provision || options.yes ||
       options.reviewer || options['account-id'] || options['role-name'] || options.branch)) throw new Error(usage);
   if (command !== 'deploy' && (options.dir || options.preserve ||
-      options['trailing-slash-aliases'] || options['verify-homepage'] ||
+      options['verify-homepage'] ||
       options['cache-control'] || options['refresh-cache-control'])) throw new Error(usage);
+  if (command !== 'deploy' && !exportCheck && options['trailing-slash-aliases']) throw new Error(usage);
   if (command === 'check' && options['dry-run']) throw new Error(usage);
   if (command !== 'baseline' && (options['hsts-seconds'] !== undefined || options.csp !== undefined ||
       options['enforce-csp'] || options['next-static-cache'])) throw new Error(usage);
   if (!exportCheck && (options['site-url'] !== undefined || options.sitemap !== undefined)) throw new Error(usage);
   if (exportCheck) {
     if (options.site !== undefined) throw new Error(usage);
-    const issues = checkExport(outDir, { siteUrl: options['site-url'] ?? process.env.SITE_URL, sitemap: options.sitemap });
+    const issues = checkExport(outDir, {
+      siteUrl: options['site-url'] ?? process.env.SITE_URL,
+      sitemap: options.sitemap,
+      trailingSlashAliases: options['trailing-slash-aliases'],
+    });
     if (issues.length) throw new Error(`Static export check failed (${issues.length} issues):\n${issues.map(issue => `- ${issue}`).join('\n')}`);
     console.log('Static export checks passed.');
     return;

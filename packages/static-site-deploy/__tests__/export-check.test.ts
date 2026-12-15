@@ -25,14 +25,14 @@ test('resolves clean routes, relative links, anchors and assets without contacti
   write('café.html', card + '<h2 id="hello world">Hello</h2><a href="/manual.pdf">PDF</a>');
   write('manual.pdf', '');
   write('sitemap.xml', sitemap('/', '/about', '/guides/', '/caf%C3%A9'));
-  expect(checkExport(outDir)).toEqual([]);
+  expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([]);
 });
 
 test('reports missing meta, broken links and fragments, orphan and missing sitemap pages together', () => {
   write('index.html', '<!-- <meta name="twitter:card" content="summary"> --><a href="/nope">broken</a><a href="/#missing">fragment</a>');
   write('orphan/index.html', card + '<a href="/orphan#self" id="self">Self link</a><template><a href="/">Not rendered</a></template>');
   write('sitemap.xml', sitemap('/', '/orphan/', '/not-exported'));
-  expect(checkExport(outDir)).toEqual([
+  expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([
     'Sitemap page missing from export: "https://example.com/not-exported"',
     'Missing twitter:card meta tag: index.html',
     'Broken internal link in index.html: "/nope"',
@@ -48,4 +48,19 @@ test('reads a sitemap index and honors relative links from base href', () => {
   write('sitemaps/index.xml', '<sitemapindex><sitemap><loc>pages.xml</loc></sitemap></sitemapindex>');
   write('sitemaps/pages.xml', sitemap('/', '/guide/chapter'));
   expect(checkExport(outDir, { siteUrl: 'https://example.com', sitemap: 'sitemaps/index.xml' })).toEqual([]);
+});
+
+test('validates only routes that deploy uploads with the same alias option', () => {
+  write('index.html', card + '<a href="/about/">About</a><a href="/guide/">Guide</a>');
+  write('about.html', card + '<a href="/">Home</a>');
+  write('guide/index.html', card + '<a href="/">Home</a>');
+  write('sitemap.xml', sitemap('/', '/guide/'));
+  expect(checkExport(outDir)).toEqual([
+    'Sitemap page missing from export: "https://example.com/guide/"',
+    'Broken internal link in index.html: "/about/"',
+    'Broken internal link in index.html: "/guide/"',
+  ]);
+  expect(checkExport(outDir, { trailingSlashAliases: true })).toEqual([
+    'Broken internal link in index.html: "/about/"',
+  ]);
 });
