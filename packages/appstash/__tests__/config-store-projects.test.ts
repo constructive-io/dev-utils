@@ -9,20 +9,20 @@ const SRC = path.resolve(__dirname, '..', 'src');
 const TS_NODE = require.resolve('ts-node/register/transpile-only');
 
 const ENDPOINTS = [
-  { name: 'app', kind: 'graphql', url: 'http://api-airpage.localhost/graphql', tags: ['role:data', 'sdk:app'] },
-  { name: 'auth', kind: 'graphql', url: 'http://auth-airpage.localhost/graphql', tags: ['role:auth', 'sdk:auth'] },
+  { name: 'app', kind: 'graphql', url: 'http://api-desktop.localhost/graphql', tags: ['role:data', 'sdk:app'] },
+  { name: 'auth', kind: 'graphql', url: 'http://auth-desktop.localhost/graphql', tags: ['role:auth', 'sdk:auth'] },
 ];
 
 const PROJECT: ProjectEntry = {
   id: 'project-1',
-  name: 'Airpage demo',
+  name: 'Desktop demo',
   createdAt: 1796662957034,
   scope: { userId: '00000000-0000-0000-0000-000000000032', network: 'localnet' },
   apis: [
     {
       network: 'localnet',
       app: '01a2f7c0-0000-7000-8000-000000000001',
-      name: 'airpage',
+      name: 'desktop',
       endpoints: ENDPOINTS,
     },
   ],
@@ -149,7 +149,7 @@ describe('project entries', () => {
     const child: ProjectEntry = {
       ...PROJECT,
       id: 'project-child',
-      name: 'Airpage demo feature-login',
+      name: 'Desktop demo feature-login',
       parentId: PROJECT.id,
       branch: 'feature-login',
     };
@@ -163,11 +163,11 @@ describe('project entries', () => {
 
   it('stores the project folder path as a core field', () => {
     const store = createStore();
-    const entry = { ...PROJECT, cwd: '/Users/luca/constructive/airpage' };
+    const entry = { ...PROJECT, cwd: '/Users/luca/constructive/desktop' };
 
     store.upsertProject(entry.id, entry);
 
-    expect(store.getProject(entry.id)?.cwd).toBe('/Users/luca/constructive/airpage');
+    expect(store.getProject(entry.id)?.cwd).toBe('/Users/luca/constructive/desktop');
   });
 
   it('rejects a folder path that is empty or not a string', () => {
@@ -308,8 +308,8 @@ describe('project entries', () => {
     const production = {
       network: 'devnet',
       app: '01a2f7c0-0000-7000-8000-000000000003',
-      name: 'airpage',
-      endpoints: [{ name: 'app', kind: 'graphql', url: 'https://api-airpage.launchql.dev/graphql' }],
+      name: 'desktop',
+      endpoints: [{ name: 'app', kind: 'graphql', url: 'https://api-desktop.launchql.dev/graphql' }],
     };
 
     const written = store.upsertProject(PROJECT.id, { ...PROJECT, apis: [...PROJECT.apis, production] });
