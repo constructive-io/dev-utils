@@ -48,7 +48,7 @@
   },
   "devDependencies": {
     "@types/babel__generator": "^7.6.8",
-    "makage": "0.1.10",
+    "makage": "0.8.3",
     "ts-node": "^10.9.2"
   }
 }

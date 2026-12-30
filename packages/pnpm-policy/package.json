@@ -36,7 +36,7 @@
     "yamlize": "workspace:*"
   },
   "devDependencies": {
-    "makage": "0.1.10"
+    "makage": "0.8.3"
   },
   "keywords": [
     "pnpm",
