@@ -35,7 +35,7 @@
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
-    "makage": "0.1.10",
+    "makage": "0.8.3",
     "pnpm-policy": "workspace:*"
   },
   "keywords": [
